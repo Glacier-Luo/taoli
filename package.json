@@ -1,0 +1,20 @@
+{
+  "name": "stocks",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "monitor": "bun run index.ts",
+    "record": "bun run recorder.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "hyparquet": "^1.25.2",
+    "hyparquet-writer": "^0.13.0"
+  }
+}

@@ -1,0 +1,387 @@
+// 共享类型、映射表、API 调用函数
+// 被 index.ts（监控）和 recorder.ts（记录）共同使用
+
+// ============================================================
+// 类型定义
+// ============================================================
+
+export interface AssetMapping {
+  name: string
+  category: "stock" | "commodity" | "index" | "forex" | "crypto"
+  tier?: 1 | 2 | 3  // 套利优先级
+  asterdex?: string
+  tradexyz?: string
+  ostium?: string
+}
+
+export interface PriceData {
+  bid: number
+  ask: number
+  mid: number
+  timestamp: number
+}
+
+export interface PlatformPrices {
+  asterdex?: PriceData
+  tradexyz?: PriceData
+  ostium?: PriceData
+}
+
+export interface OrderBookLevel {
+  price: number
+  quantity: number
+}
+
+export interface OrderBookData {
+  bids: OrderBookLevel[]
+  asks: OrderBookLevel[]
+  timestamp: number
+}
+
+export interface VwapPriceData extends PriceData {
+  vwapBid: number
+  vwapAsk: number
+  bidDepthQty: number
+  askDepthQty: number
+}
+
+export interface FundingData {
+  fundingRate: number   // 当前 funding rate
+  oraclePrice: number   // 预言机价格
+  openInterest: number  // 未平仓合约量
+}
+
+export type Platform = "asterdex" | "tradexyz" | "ostium"
+
+// ============================================================
+// 重合市场映射表
+// ============================================================
+
+export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
+  // === 三方重合: AsterDex + Trade.xyz + Ostium ===
+  { name: "AAPL",   category: "stock",     asterdex: "AAPLUSDT",   tradexyz: "xyz:AAPL",      ostium: "AAPL" },
+  { name: "AMZN",   category: "stock",     asterdex: "AMZNUSDT",   tradexyz: "xyz:AMZN",      ostium: "AMZN" },
+  { name: "GOOG",   category: "stock",     tier: 2, asterdex: "GOOGLUSDT",  tradexyz: "xyz:GOOGL",     ostium: "GOOG" },
+  { name: "MSFT",   category: "stock",     asterdex: "MSFTUSDT",   tradexyz: "xyz:MSFT",      ostium: "MSFT" },
+  { name: "MSTR",   category: "stock",     tier: 3, asterdex: "MSTRUSDT",   tradexyz: "xyz:MSTR",      ostium: "MSTR" },
+  { name: "TSLA",   category: "stock",     asterdex: "TSLAUSDT",   tradexyz: "xyz:TSLA",      ostium: "TSLA" },
+  { name: "NVDA",   category: "stock",     tier: 3, asterdex: "NVDAUSDT",   tradexyz: "xyz:NVDA",      ostium: "NVDA" },
+  { name: "HOOD",   category: "stock",     tier: 3, asterdex: "HOODUSDT",   tradexyz: "xyz:HOOD",      ostium: "HOOD" },
+  { name: "GOLD",   category: "commodity", asterdex: "XAUUSDT",    tradexyz: "xyz:GOLD",      ostium: "XAU" },
+  { name: "SILVER", category: "commodity", tier: 3, asterdex: "XAGUSDT",    tradexyz: "xyz:SILVER",    ostium: "XAG" },
+  { name: "PLAT",   category: "commodity", tier: 3, asterdex: "XPTUSDT",    tradexyz: "xyz:PLATINUM",  ostium: "XPT" },
+  { name: "PALL",   category: "commodity", tier: 2, asterdex: "XPDUSDT",    tradexyz: "xyz:PALLADIUM", ostium: "XPD" },
+  { name: "COPPER", category: "commodity", asterdex: "XCUUSDT",    tradexyz: "xyz:COPPER",    ostium: "HG" },
+  { name: "CL",     category: "commodity", tier: 1, asterdex: "CLUSDT",     tradexyz: "xyz:CL",        ostium: "CL" },
+  { name: "SPX",    category: "index",                             tradexyz: "xyz:SP500",     ostium: "SPX" },
+  { name: "QQQ",    category: "index",     asterdex: "QQQUSDT" },
+
+  // === AsterDex + Trade.xyz 重合 ===
+  { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "xyz:INTC" },
+  { name: "EWY",    category: "index",     tier: 2, asterdex: "EWYUSDT",    tradexyz: "xyz:EWY" },
+  { name: "NATGAS", category: "commodity", tier: 2, asterdex: "NATGASUSDT", tradexyz: "xyz:NATGAS" },
+
+  // === Trade.xyz + Ostium 重合 ===
+  { name: "AMD",    category: "stock",                             tradexyz: "xyz:AMD",       ostium: "AMD" },
+  { name: "BABA",   category: "stock",                             tradexyz: "xyz:BABA",      ostium: "BABA" },
+  { name: "COIN",   category: "stock",                             tradexyz: "xyz:COIN",      ostium: "COIN" },
+  { name: "COST",   category: "stock",                             tradexyz: "xyz:COST",      ostium: "COST" },
+  { name: "CRCL",   category: "stock",                             tradexyz: "xyz:CRCL",      ostium: "CRCL" },
+  { name: "META",   category: "stock",                             tradexyz: "xyz:META",      ostium: "META" },
+  { name: "NFLX",   category: "stock",                             tradexyz: "xyz:NFLX",      ostium: "NFLX" },
+  { name: "ORCL",   category: "stock",                             tradexyz: "xyz:ORCL",      ostium: "ORCL" },
+  { name: "PLTR",   category: "stock",                             tradexyz: "xyz:PLTR",      ostium: "PLTR" },
+  { name: "RIVN",   category: "stock",                             tradexyz: "xyz:RIVN",      ostium: "RIVN" },
+  { name: "BRENT",  category: "commodity", tier: 1,                tradexyz: "xyz:BRENTOIL",  ostium: "BRENT" },
+] as const
+
+// 一二三级套利资产
+export const TRACKED_ASSETS = ALL_ASSET_MAPPINGS.filter((m) => m.tier != null) as AssetMapping[]
+
+// ============================================================
+// API 端点
+// ============================================================
+
+export const ASTERDEX_BASE = "https://fapi.asterdex.com"
+export const HYPERLIQUID_API = "https://api.hyperliquid.xyz/info"
+export const OSTIUM_API = "https://metadata-backend.ostium.io/PricePublish/latest-prices"
+
+// ============================================================
+// AsterDex API
+// ============================================================
+
+export async function fetchAsterdexBookTickers(symbols: string[]): Promise<Map<string, PriceData>> {
+  const results = new Map<string, PriceData>()
+
+  const responses = await Promise.allSettled(
+    symbols.map(async (symbol) => {
+      const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/ticker/bookTicker?symbol=${symbol}`)
+      if (!res.ok) return null
+      const data = await res.json()
+      return { symbol, data }
+    })
+  )
+
+  for (const result of responses) {
+    if (result.status === "fulfilled" && result.value) {
+      const { symbol, data } = result.value
+      const d = data as { bidPrice: string; askPrice: string; time?: number }
+      const bid = parseFloat(d.bidPrice)
+      const ask = parseFloat(d.askPrice)
+      if (!isNaN(bid) && !isNaN(ask) && bid > 0 && ask > 0) {
+        results.set(symbol, {
+          bid,
+          ask,
+          mid: (bid + ask) / 2,
+          timestamp: d.time ?? Date.now(),
+        })
+      }
+    }
+  }
+
+  return results
+}
+
+export async function fetchAsterdexDepth(symbol: string, limit: number = 20): Promise<OrderBookData | null> {
+  const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/depth?symbol=${symbol}&limit=${limit}`)
+  if (!res.ok) return null
+
+  const data = await res.json() as {
+    bids: [string, string][]
+    asks: [string, string][]
+    E: number
+  }
+
+  return {
+    bids: data.bids.map(([px, qty]) => ({ price: parseFloat(px), quantity: parseFloat(qty) })),
+    asks: data.asks.map(([px, qty]) => ({ price: parseFloat(px), quantity: parseFloat(qty) })),
+    timestamp: data.E ?? Date.now(),
+  }
+}
+
+export async function fetchAsterdexFunding(symbol: string): Promise<FundingData | null> {
+  const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/premiumIndex?symbol=${symbol}`)
+  if (!res.ok) return null
+
+  const data = await res.json() as {
+    symbol: string
+    lastFundingRate: string
+    markPrice: string
+    indexPrice: string
+    interestRate: string
+  }
+
+  return {
+    fundingRate: parseFloat(data.lastFundingRate),
+    oraclePrice: parseFloat(data.indexPrice),
+    openInterest: 0, // premiumIndex 不含 OI，另取
+  }
+}
+
+export async function fetchAsterdexOpenInterest(symbol: string): Promise<number> {
+  const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/openInterest?symbol=${symbol}`)
+  if (!res.ok) return 0
+  const data = await res.json() as { openInterest: string }
+  return parseFloat(data.openInterest)
+}
+
+// ============================================================
+// Trade.xyz (Hyperliquid) API
+// ============================================================
+
+export interface TradeXyzAssetData {
+  price: PriceData
+  funding: FundingData
+}
+
+export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData>> {
+  const results = new Map<string, TradeXyzAssetData>()
+
+  const res = await fetch(HYPERLIQUID_API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "metaAndAssetCtxs", dex: "xyz" }),
+  })
+
+  if (!res.ok) return results
+
+  const [meta, assetCtxs] = await res.json() as [
+    { universe: Array<{ name: string }> },
+    Array<{
+      markPx: string
+      midPx: string | null
+      oraclePx: string
+      funding: string
+      openInterest: string
+    }>
+  ]
+
+  for (let i = 0; i < meta.universe.length; i++) {
+    const name = meta.universe[i]!.name
+    const ctx = assetCtxs[i]
+    if (!ctx) continue
+    const mid = ctx.midPx ? parseFloat(ctx.midPx) : parseFloat(ctx.markPx)
+
+    if (!isNaN(mid) && mid > 0) {
+      results.set(name, {
+        price: { bid: mid, ask: mid, mid, timestamp: Date.now() },
+        funding: {
+          fundingRate: parseFloat(ctx.funding),
+          oraclePrice: parseFloat(ctx.oraclePx),
+          openInterest: parseFloat(ctx.openInterest),
+        },
+      })
+    }
+  }
+
+  return results
+}
+
+export async function fetchTradeXyzL2Book(coin: string): Promise<OrderBookData | null> {
+  const res = await fetch(HYPERLIQUID_API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "l2Book", coin }),
+  })
+
+  if (!res.ok) return null
+
+  const data = await res.json() as {
+    levels: Array<Array<{ px: string; sz: string; n: number }>>
+  }
+
+  const rawBids = data.levels[0] ?? []
+  const rawAsks = data.levels[1] ?? []
+
+  if (!rawBids.length || !rawAsks.length) return null
+
+  return {
+    bids: rawBids.map((l) => ({ price: parseFloat(l.px), quantity: parseFloat(l.sz) })),
+    asks: rawAsks.map((l) => ({ price: parseFloat(l.px), quantity: parseFloat(l.sz) })),
+    timestamp: Date.now(),
+  }
+}
+
+export function orderBookToPriceData(book: OrderBookData): PriceData {
+  const bid = book.bids[0]?.price ?? 0
+  const ask = book.asks[0]?.price ?? 0
+  return { bid, ask, mid: (bid + ask) / 2, timestamp: book.timestamp }
+}
+
+// ============================================================
+// Ostium API
+// ============================================================
+
+export interface OstiumPriceEntry {
+  bid: number
+  ask: number
+  mid: number
+  timestamp: number
+  isMarketOpen: boolean
+}
+
+export async function fetchOstiumPrices(): Promise<Map<string, PriceData>> {
+  const all = await fetchOstiumPricesRaw()
+  const results = new Map<string, PriceData>()
+  for (const [key, entry] of all) {
+    if (!entry.isMarketOpen) continue
+    results.set(key, {
+      bid: entry.bid,
+      ask: entry.ask,
+      mid: entry.mid,
+      timestamp: entry.timestamp,
+    })
+  }
+  return results
+}
+
+/** 返回所有 Ostium 价格（包含市场关闭状态） */
+export async function fetchOstiumPricesRaw(): Promise<Map<string, OstiumPriceEntry>> {
+  const results = new Map<string, OstiumPriceEntry>()
+
+  const res = await fetch(OSTIUM_API)
+  if (!res.ok) return results
+
+  const data = await res.json() as Array<{
+    from: string
+    to: string
+    bid: number
+    mid: number
+    ask: number
+    isMarketOpen: boolean
+    timestampSeconds: number
+  }>
+
+  for (const item of data) {
+    results.set(item.from, {
+      bid: item.bid,
+      ask: item.ask,
+      mid: item.mid,
+      timestamp: item.timestampSeconds * 1000,
+      isMarketOpen: item.isMarketOpen,
+    })
+  }
+
+  return results
+}
+
+// ============================================================
+// VWAP 计算
+// ============================================================
+
+const DEFAULT_MIN_NOTIONAL_USD = 5000 // 默认最小有效名义价值
+
+/**
+ * 根据资产价格自适应计算最小名义价值阈值
+ * 低价资产（如 NATGAS ~$2.87）用 20 档可能凑不到 $5000，降低阈值
+ */
+function adaptiveMinNotional(topPrice: number): number {
+  if (topPrice < 10) return 500       // NATGAS 等低价品种
+  if (topPrice < 100) return 2000     // 中低价品种
+  return DEFAULT_MIN_NOTIONAL_USD     // 默认 $5000
+}
+
+/**
+ * 从订单簿计算 VWAP，如果 top-of-book 数量不够，则累加更深层级
+ */
+export function computeVwap(
+  levels: OrderBookLevel[],
+  minNotional?: number,
+): { vwap: number; totalQty: number } {
+  if (levels.length === 0) return { vwap: 0, totalQty: 0 }
+  if (minNotional === undefined) {
+    minNotional = adaptiveMinNotional(levels[0]!.price)
+  }
+
+  let totalNotional = 0
+  let totalQty = 0
+
+  for (const level of levels) {
+    const notional = level.price * level.quantity
+    totalNotional += notional
+    totalQty += level.quantity
+
+    if (totalNotional >= minNotional) break
+  }
+
+  const vwap = totalQty > 0 ? totalNotional / totalQty : levels[0]!.price
+  return { vwap, totalQty }
+}
+
+export function orderBookToVwapPriceData(book: OrderBookData): VwapPriceData {
+  const bestBid = book.bids[0]?.price ?? 0
+  const bestAsk = book.asks[0]?.price ?? 0
+  const bidVwap = computeVwap(book.bids)
+  const askVwap = computeVwap(book.asks)
+
+  return {
+    bid: bestBid,
+    ask: bestAsk,
+    mid: (bestBid + bestAsk) / 2,
+    timestamp: book.timestamp,
+    vwapBid: bidVwap.vwap,
+    vwapAsk: askVwap.vwap,
+    bidDepthQty: bidVwap.totalQty,
+    askDepthQty: askVwap.totalQty,
+  }
+}
