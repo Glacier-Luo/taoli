@@ -5,7 +5,9 @@
   "private": true,
   "scripts": {
     "monitor": "bun run index.ts",
-    "record": "bun run recorder.ts"
+    "record": "bun run recorder.ts",
+    "analyze": "bun run analyze_spread.ts",
+    "lint": "bunx tsc --noEmit"
   },
   "devDependencies": {
     "@types/bun": "latest"
