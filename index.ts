@@ -108,16 +108,23 @@ function printPriceTable(allPrices: Map<string, PlatformPrices>) {
       ? `${formatPrice(prices.ostium.bid)} / ${formatPrice(prices.ostium.ask)}`
       : "---"
 
-    const mids: number[] = []
-    if (prices.asterdex) mids.push(prices.asterdex.mid)
-    if (prices.tradexyz) mids.push(prices.tradexyz.mid)
-    if (prices.ostium) mids.push(prices.ostium.mid)
+    // 用 bid/ask 计算最大可执行价差，与 detectArbitrage 保持一致
+    const platformData: PriceData[] = []
+    if (prices.asterdex) platformData.push(prices.asterdex)
+    if (prices.tradexyz) platformData.push(prices.tradexyz)
+    if (prices.ostium) platformData.push(prices.ostium)
 
     let maxSpreadPct = 0
-    if (mids.length >= 2) {
-      const minMid = Math.min(...mids)
-      const maxMid = Math.max(...mids)
-      maxSpreadPct = ((maxMid - minMid) / minMid) * 100
+    for (let pi = 0; pi < platformData.length; pi++) {
+      for (let pj = 0; pj < platformData.length; pj++) {
+        if (pi === pj) continue
+        const sellBid = platformData[pi]!.bid
+        const buyAsk = platformData[pj]!.ask
+        if (buyAsk > 0) {
+          const pct = ((sellBid - buyAsk) / buyAsk) * 100
+          if (pct > maxSpreadPct) maxSpreadPct = pct
+        }
+      }
     }
 
     const spreadColor = maxSpreadPct >= 0.1 ? "\x1b[31m" : maxSpreadPct >= 0.05 ? "\x1b[33m" : "\x1b[32m"

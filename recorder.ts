@@ -151,6 +151,11 @@ async function collectOneTick(round: number): Promise<PriceRow[]> {
     if (meta) tradexyzMetaHits++
     else tradexyzMetaMisses++
 
+    // Trade.xyz RWA 品种跟随传统市场时间，用同资产的 Ostium isMarketOpen 作为参考
+    // 若该资产无 Ostium 数据则默认 true（crypto 品种 24/7）
+    const ostiumEntry = asset.ostium ? ostiumRaw.get(asset.ostium) : undefined
+    const isMarketOpen = ostiumEntry?.isMarketOpen ?? true
+
     rows.push({
       timestamp: now,
       round,
@@ -167,7 +172,7 @@ async function collectOneTick(round: number): Promise<PriceRow[]> {
       fundingRate: meta?.funding.fundingRate ?? 0,
       oraclePrice: meta?.funding.oraclePrice ?? 0,
       openInterest: meta?.funding.openInterest ?? 0,
-      isMarketOpen: true, // Trade.xyz 23/5
+      isMarketOpen,
     })
   }
 
