@@ -31,8 +31,7 @@ export const STRATEGY = {
   exitStoplossPerLeg: 7.5,    // 单腿浮亏止损 $7.5
 
   // 执行参数
-  maxLegOpenDelayMs: 2 * 60_000,  // 两腿开仓最大间隔 2 分钟
-  pollIntervalMs: 15_000,         // 轮询间隔 15 秒
+  pollIntervalMs: 5_000,          // 轮询间隔 5 秒
   maxRetries: 3,                   // 下单失败最大重试
   retryDelaysMs: [1_000, 2_000, 4_000] as readonly number[],
 } as const

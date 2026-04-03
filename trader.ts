@@ -12,6 +12,7 @@ import {
   fetchAsterdexOpenInterest,
   fetchTradeXyzMeta,
   fetchTradeXyzL2Book,
+  fetchOstiumPricesRaw,
   orderBookToVwapPriceData,
 } from "./shared"
 import { loadConfig, STRATEGY, type TradingConfig } from "./config"
@@ -36,6 +37,7 @@ interface MarketSnapshot {
   readonly asterFunding: FundingData
   readonly tradeVwap: VwapPriceData
   readonly tradeFunding: FundingData
+  readonly isMarketOpen: boolean  // M1: Ostium 提供的市场开放状态
 }
 
 interface ArbitrageSignal {
@@ -114,8 +116,10 @@ async function fetchMarketSnapshots(): Promise<MarketSnapshot[]> {
   const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz)
 
   // 并行获取数据（用 allSettled 防止单资产失败导致全部丢失）
+  // M1: 同时获取 Ostium 价格（含 isMarketOpen 市场开放状态）
   const allResults = await Promise.allSettled([
     fetchTradeXyzMeta(),
+    fetchOstiumPricesRaw(),
     ...eligible.map(async asset => {
       const [book, funding, oi] = await Promise.all([
         fetchAsterdexDepth(asset.asterdex!, 20),
@@ -133,8 +137,13 @@ async function fetchMarketSnapshots(): Promise<MarketSnapshot[]> {
   }
   const tradeMeta = allResults[0]!.value as Awaited<ReturnType<typeof fetchTradeXyzMeta>>
 
+  // M1: Ostium 市场开放状态（失败时返回空 Map，不阻塞主流程）
+  const ostiumPrices = allResults[1]!.status === "fulfilled"
+    ? allResults[1]!.value as Awaited<ReturnType<typeof fetchOstiumPricesRaw>>
+    : new Map()
+
   const asterResults: { asset: AssetMapping; book: any; funding: any; oi: any }[] = []
-  for (let i = 1; i < allResults.length; i++) {
+  for (let i = 2; i < allResults.length; i++) {
     const r = allResults[i]!
     if (r.status === "fulfilled") {
       asterResults.push(r.value as any)
@@ -178,7 +187,19 @@ async function fetchMarketSnapshots(): Promise<MarketSnapshot[]> {
       openInterest: 0,
     }
 
-    snapshots.push({ asset, asterVwap, asterFunding, tradeVwap, tradeFunding })
+    // M1: 从 Ostium 获取市场开放状态
+    // 有 Ostium 映射的资产直接查询；无映射的商品类资产（几乎 24/7）默认开放；
+    // 无映射的股票/指数类资产保守处理，默认闭市
+    let isMarketOpen = true
+    if (asset.ostium) {
+      const ostiumEntry = ostiumPrices.get(asset.ostium)
+      isMarketOpen = ostiumEntry?.isMarketOpen ?? false
+    } else if (asset.category === "stock" || asset.category === "index") {
+      // 无 Ostium 数据源的股票/指数，无法确认市场状态，保守默认闭市
+      isMarketOpen = false
+    }
+
+    snapshots.push({ asset, asterVwap, asterFunding, tradeVwap, tradeFunding, isMarketOpen })
   }
 
   return snapshots
@@ -194,6 +215,9 @@ function detectSignals(
   for (const snap of snapshots) {
     // 跳过已有持仓的资产
     if (activeAssets.has(snap.asset.name)) continue
+
+    // M1: 闭市时跳过股票类资产（orderbook 极薄，VWAP 不可靠，可能产生虚假信号）
+    if (!snap.isMarketOpen && (snap.asset.category === "stock" || snap.asset.category === "index")) continue
 
     const { asterVwap, tradeVwap, asterFunding, tradeFunding } = snap
 
@@ -301,6 +325,42 @@ async function executeEntry(
   config: TradingConfig,
 ): Promise<void> {
   const { asset, direction } = signal
+
+  // M3: 余额预检 — 在下单前检查双平台可用余额，避免单腿失败触发回滚
+  if (!config.dryRun) {
+    try {
+      const [asterAccount, tradeAccount] = await Promise.all([
+        asterdex.getAccountInfo(),
+        tradexyz.getAccountInfo(),
+      ])
+      const asterAvailable = parseFloat(asterAccount.availableBalance)
+      const tradeAvailable = parseFloat(tradeAccount.withdrawable)
+      const requiredMargin = STRATEGY.margin
+
+      if (!Number.isFinite(asterAvailable) || !Number.isFinite(tradeAvailable)) {
+        console.warn(
+          `\x1b[33m[WARN]\x1b[0m ${asset.name} 余额数据异常，跳过开仓` +
+          ` | Aster: ${asterAccount.availableBalance} | Trade: ${tradeAccount.withdrawable}`,
+        )
+        return
+      }
+
+      if (asterAvailable < requiredMargin || tradeAvailable < requiredMargin) {
+        console.log(
+          `\x1b[33m[SKIP]\x1b[0m ${asset.name} 余额不足，跳过开仓` +
+          ` | Aster 可用: $${asterAvailable.toFixed(2)}` +
+          ` | Trade 可用: $${tradeAvailable.toFixed(2)}` +
+          ` | 需要: $${requiredMargin}/腿`,
+        )
+        return
+      }
+    } catch (err) {
+      console.warn(
+        `\x1b[33m[WARN]\x1b[0m ${asset.name} 余额查询失败，继续下单:`,
+        err instanceof Error ? err.message : err,
+      )
+    }
+  }
 
   // 计算数量：$100 名义 / 当前价格
   const asterPrice = direction === "long_aster_short_trade" ? signal.asterBuyPrice : signal.asterSellPrice
@@ -410,9 +470,13 @@ async function executeEntry(
       : tradeResult.value.error ?? "not filled"
     try {
       const rollbackSide = asterSide === "BUY" ? "SELL" as const : "BUY" as const
+      // M4: 使用实际成交价计算回滚限价，无效时 fallback 到信号价格
+      const parsedAsterPrice = parseFloat(asterResult.value.avgPrice)
+      const actualAsterPrice = Number.isFinite(parsedAsterPrice) && parsedAsterPrice > 0
+        ? parsedAsterPrice : asterPrice
       const rollbackPrice = (rollbackSide === "SELL"
-        ? asterPrice * (1 - 0.03)
-        : asterPrice * (1 + 0.03)
+        ? actualAsterPrice * (1 - 0.03)
+        : actualAsterPrice * (1 + 0.03)
       ).toFixed(2)
       await asterdex.placeOrder({
         symbol: asset.asterdex!,
@@ -434,11 +498,14 @@ async function executeEntry(
       ? asterResult.reason?.message ?? "rejected"
       : "not filled"
     try {
-      // 回滚方向与开仓相反，加 3% 滑点保护
+      // M4: 使用实际成交价计算回滚限价，无效时 fallback 到信号价格
       const rollbackIsBuy = !tradeIsBuy
+      const parsedTradePrice = parseFloat(tradeResult.value.avgPrice ?? "")
+      const actualTradePrice = Number.isFinite(parsedTradePrice) && parsedTradePrice > 0
+        ? parsedTradePrice : tradePrice
       const rollbackPrice = rollbackIsBuy
-        ? (tradePrice * (1 + 0.03)).toFixed(2)
-        : (tradePrice * (1 - 0.03)).toFixed(2)
+        ? (actualTradePrice * (1 + 0.03)).toFixed(2)
+        : (actualTradePrice * (1 - 0.03)).toFixed(2)
       await tradexyz.placeOrder({
         coin: asset.tradexyz!,
         isBuy: rollbackIsBuy,
@@ -488,10 +555,12 @@ function computeClosePnl(
 
   const spreadIncome = asterPnl + tradePnl
 
-  // 从 frHistory 计算实际 FR 收入（按轮询间隔加权）
-  const frIncomeActual = pos.frHistory.reduce((sum, snap) => {
-    // 每个快照代表一个 pollInterval 的 FR 收入
-    return sum + snap.dailyFr / 24 / 3600 * (STRATEGY.pollIntervalMs / 1000)
+  // L1: 使用实际时间差计权
+  const frIncomeActual = pos.frHistory.reduce((sum, snap, i, arr) => {
+    const dtSec = i > 0
+      ? Math.max(0, (snap.timestamp - arr[i - 1]!.timestamp) / 1000)
+      : STRATEGY.pollIntervalMs / 1000
+    return sum + snap.dailyFr / 24 / 3600 * dtSec
   }, 0)
 
   return {
@@ -783,6 +852,73 @@ async function monitorPositions(
 }
 
 // ============================================================
+// 持仓校验（轻量告警）
+// ============================================================
+
+const RECONCILE_INTERVAL = 60 // 每 60 轮校验一次（约 5 分钟）
+
+async function reconcilePositions(
+  positions: PositionManager,
+  asterdex: AsterdexClient,
+  tradexyz: TradeXyzClient,
+  config: TradingConfig,
+): Promise<void> {
+  if (config.dryRun) return
+
+  const active = positions.getActive()
+  try {
+    const [asterPositions, tradePositions] = await Promise.all([
+      asterdex.getPositions(),
+      tradexyz.getPositions(),
+    ])
+
+    // 构建平台持仓 symbol 集合
+    const asterSymbols = new Set(asterPositions.map(p => p.symbol))
+    const tradeCoins = new Set(tradePositions.map(p => p.coin))
+
+    // 检查：本地有记录但平台无仓位（可能被强平）
+    for (const pos of active) {
+      const asterMissing = !asterSymbols.has(pos.legs.asterdex.symbol)
+      const tradeMissing = !tradeCoins.has(pos.legs.tradexyz.symbol)
+      if (asterMissing || tradeMissing) {
+        console.error(
+          `\x1b[31m[CRITICAL] 持仓不一致: ${pos.asset}\x1b[0m` +
+          ` | Aster ${pos.legs.asterdex.symbol}: ${asterMissing ? "平台无仓位" : "OK"}` +
+          ` | Trade ${pos.legs.tradexyz.symbol}: ${tradeMissing ? "平台无仓位" : "OK"}` +
+          ` | 可能被强平，需手动检查`,
+        )
+      }
+    }
+
+    // 检查：平台有仓位但本地无记录（孤儿仓位）
+    const localAsterSymbols = new Set(active.map(p => p.legs.asterdex.symbol))
+    const localTradeCoins = new Set(active.map(p => p.legs.tradexyz.symbol))
+
+    for (const p of asterPositions) {
+      if (!localAsterSymbols.has(p.symbol)) {
+        console.error(
+          `\x1b[31m[CRITICAL] 孤儿仓位: Aster ${p.symbol}\x1b[0m` +
+          ` | 数量: ${p.positionAmt} | 本地无记录，需手动处理`,
+        )
+      }
+    }
+    for (const p of tradePositions) {
+      if (!localTradeCoins.has(p.coin)) {
+        console.error(
+          `\x1b[31m[CRITICAL] 孤儿仓位: Trade ${p.coin}\x1b[0m` +
+          ` | 数量: ${p.size} | 本地无记录，需手动处理`,
+        )
+      }
+    }
+  } catch (err) {
+    console.warn(
+      `\x1b[33m[WARN] 持仓校验失败:\x1b[0m`,
+      err instanceof Error ? err.message : err,
+    )
+  }
+}
+
+// ============================================================
 // 主循环
 // ============================================================
 
@@ -881,6 +1017,11 @@ async function runTrader(): Promise<void> {
 
       // 监控已有仓位
       await monitorPositions(snapshots, positions, asterdex, tradexyz, config)
+
+      // 定期持仓校验（每 60 轮 ≈ 5 分钟）
+      if (round % RECONCILE_INTERVAL === 0) {
+        await reconcilePositions(positions, asterdex, tradexyz, config)
+      }
 
       // 检测新信号（有活跃仓位时仍检测，但同资产不重复开仓）
       const activeAssets = new Set(positions.getActive().map(p => p.asset))

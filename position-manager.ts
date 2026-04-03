@@ -361,6 +361,34 @@ export class PositionManager {
             fr_hold_days: STRATEGY.frHoldDays,
           },
         },
+        // L4: 导出 frHistory 和完整 legs 信息
+        legs: {
+          asterdex: {
+            platform: p.legs.asterdex.platform,
+            symbol: p.legs.asterdex.symbol,
+            side: p.legs.asterdex.side,
+            orderId: p.legs.asterdex.orderId ?? null,
+            fillPrice: p.legs.asterdex.fillPrice ?? null,
+            fillSize: p.legs.asterdex.fillSize ?? null,
+            fillTimestamp: p.legs.asterdex.fillTimestamp ?? null,
+            unrealizedPnl: p.legs.asterdex.unrealizedPnl ?? null,
+          },
+          tradexyz: {
+            platform: p.legs.tradexyz.platform,
+            symbol: p.legs.tradexyz.symbol,
+            side: p.legs.tradexyz.side,
+            orderId: p.legs.tradexyz.orderId ?? null,
+            fillPrice: p.legs.tradexyz.fillPrice ?? null,
+            fillSize: p.legs.tradexyz.fillSize ?? null,
+            fillTimestamp: p.legs.tradexyz.fillTimestamp ?? null,
+            unrealizedPnl: p.legs.tradexyz.unrealizedPnl ?? null,
+          },
+        },
+        fr_history: p.frHistory.map(snap => ({
+          timestamp: snap.timestamp,
+          time: new Date(snap.timestamp).toISOString().replace("T", " ").slice(0, 19),
+          daily_fr: snap.dailyFr,
+        })),
         monitoring: p.monitoringEvents,
         exit: p.exitTrigger ? {
           trigger: p.exitTrigger,
