@@ -75,6 +75,10 @@ ENTRY_MODE=net_3d     # net_3d | spread_only
 - `@nktkas/hyperliquid` — Trade.xyz / Hyperliquid 交易 SDK
 - 不使用 Express、dotenv 或外部 HTTP 库（使用原生 `fetch`，Bun 原生读 `.env`）
 
+## 工作流程规范
+
+**发现问题或有新功能想法时，必须先向用户报告，由用户决定是否修复/实现。禁止未经确认就自行修改代码。**
+
 ## 代码质量
 
 写完代码后必须运行 `bunx tsc --noEmit` 进行类型检查，并修复所有报错，确保零错误后才算完成。
