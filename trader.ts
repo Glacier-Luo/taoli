@@ -1,0 +1,926 @@
+// 跨平台永续合约套利交易器
+// AsterDEX × Trade.xyz 纯 Taker 模式
+// 支持 DRY_RUN 模拟和 net_3d / spread_only 两种入场策略
+
+import {
+  type AssetMapping,
+  type VwapPriceData,
+  type FundingData,
+  TRACKED_ASSETS,
+  fetchAsterdexDepth,
+  fetchAsterdexFunding,
+  fetchAsterdexOpenInterest,
+  fetchTradeXyzMeta,
+  fetchTradeXyzL2Book,
+  orderBookToVwapPriceData,
+} from "./shared"
+import { loadConfig, STRATEGY, type TradingConfig } from "./config"
+import { AsterdexClient } from "./asterdex-client"
+import { TradeXyzClient } from "./tradexyz-client"
+import {
+  PositionManager,
+  type ExitTrigger,
+  type EntryTrigger,
+  type Scenario,
+  type TradeDirection,
+  type Position,
+} from "./position-manager"
+
+// ============================================================
+// 信号类型
+// ============================================================
+
+interface MarketSnapshot {
+  readonly asset: AssetMapping
+  readonly asterVwap: VwapPriceData
+  readonly asterFunding: FundingData
+  readonly tradeVwap: VwapPriceData
+  readonly tradeFunding: FundingData
+}
+
+interface ArbitrageSignal {
+  readonly asset: AssetMapping
+  readonly direction: TradeDirection
+  readonly execSpreadPct: number          // 可执行价差（VWAP bid/ask）
+  readonly asterFrPer1h: number
+  readonly tradeFrPer1h: number
+  readonly dailyFr: number               // 日 FR 收入 $
+  readonly scenario: Scenario
+  readonly net3dTotal: number             // 3 天估算净利 $
+  readonly trigger: EntryTrigger
+  // 执行价格
+  readonly asterBuyPrice: number          // VWAP ask
+  readonly asterSellPrice: number         // VWAP bid
+  readonly tradeBuyPrice: number
+  readonly tradeSellPrice: number
+}
+
+// ============================================================
+// 场景分类（8 种情景矩阵）
+// ============================================================
+
+function classifyScenario(
+  spreadPositive: boolean,
+  asterSide: 1 | -1,
+  asterFr: number,
+  tradeFr: number,
+): { scenario: Scenario; skip: boolean; needsFrVerify: boolean } {
+  // 费率符号约定：正值 = 多头付给空头
+  // 对每腿来说：side × fr > 0 表示「我在付钱」
+  const asterPays = asterSide * asterFr > 0
+  const tradePays = (-asterSide) * tradeFr > 0  // trade side 相反
+
+  if (spreadPositive) {
+    // 空 Aster + 多 Trade
+    if (!asterPays && !tradePays) return { scenario: "①", skip: false, needsFrVerify: false }
+    if (!asterPays && tradePays)  return { scenario: "②", skip: false, needsFrVerify: false }
+    if (asterPays && !tradePays)  return { scenario: "③", skip: false, needsFrVerify: true }
+    return { scenario: "④", skip: true, needsFrVerify: false }
+  } else {
+    // 多 Aster + 空 Trade
+    if (!asterPays && !tradePays) return { scenario: "⑤", skip: false, needsFrVerify: false }
+    if (asterPays && !tradePays)  return { scenario: "⑥", skip: false, needsFrVerify: true }
+    if (!asterPays && tradePays)  return { scenario: "⑦", skip: false, needsFrVerify: false }
+    return { scenario: "⑧", skip: true, needsFrVerify: false }
+  }
+}
+
+/**
+ * 计算 daily_fr（日费率收入，$）
+ * 每腿贡献 = -fr × side × (24 / intervalHours) × notional
+ * AsterDEX 结算周期因资产而异（1/4/8h），Trade.xyz 统一 1h
+ */
+function computeDailyFr(
+  asterFr: number,
+  tradeFr: number,
+  asterSide: 1 | -1,
+  asterIntervalHours: number,
+  tradeIntervalHours: number,
+): number {
+  const tradeSide = -asterSide as 1 | -1
+  const asterDaily = -asterFr * asterSide * (24 / asterIntervalHours)
+  const tradeDaily = -tradeFr * tradeSide * (24 / tradeIntervalHours)
+  return (asterDaily + tradeDaily) * STRATEGY.notional
+}
+
+// ============================================================
+// 信号检测
+// ============================================================
+
+async function fetchMarketSnapshots(): Promise<MarketSnapshot[]> {
+  const snapshots: MarketSnapshot[] = []
+
+  // 筛选同时有 asterdex + tradexyz 的资产
+  const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz)
+
+  // 并行获取数据（用 allSettled 防止单资产失败导致全部丢失）
+  const allResults = await Promise.allSettled([
+    fetchTradeXyzMeta(),
+    ...eligible.map(async asset => {
+      const [book, funding, oi] = await Promise.all([
+        fetchAsterdexDepth(asset.asterdex!, 20),
+        fetchAsterdexFunding(asset.asterdex!),
+        fetchAsterdexOpenInterest(asset.asterdex!),
+      ])
+      return { asset, book, funding, oi }
+    }),
+  ])
+
+  // tradeMeta 失败则整轮跳过
+  if (allResults[0]!.status === "rejected") {
+    console.error(`\x1b[31m  Trade.xyz meta 获取失败\x1b[0m`, allResults[0]!.reason)
+    return snapshots
+  }
+  const tradeMeta = allResults[0]!.value as Awaited<ReturnType<typeof fetchTradeXyzMeta>>
+
+  const asterResults: { asset: AssetMapping; book: any; funding: any; oi: any }[] = []
+  for (let i = 1; i < allResults.length; i++) {
+    const r = allResults[i]!
+    if (r.status === "fulfilled") {
+      asterResults.push(r.value as any)
+    }
+  }
+
+  // 并行获取 Trade.xyz L2Book
+  const tradeBooks = await Promise.allSettled(
+    eligible.map(async asset => {
+      const book = await fetchTradeXyzL2Book(asset.tradexyz!)
+      return { asset, book }
+    }),
+  )
+
+  const tradeBookMap = new Map<string, VwapPriceData>()
+  for (const result of tradeBooks) {
+    if (result.status === "fulfilled" && result.value.book) {
+      tradeBookMap.set(result.value.asset.name, orderBookToVwapPriceData(result.value.book))
+    }
+  }
+
+  for (const asterResult of asterResults) {
+    const { asset, book, funding, oi } = asterResult
+    if (!book) continue
+
+    const asterVwap = orderBookToVwapPriceData(book)
+    const tradeVwap = tradeBookMap.get(asset.name)
+    if (!tradeVwap) continue
+
+    const tradeFundingData = tradeMeta.get(asset.tradexyz!)
+    const asterFunding: FundingData = {
+      fundingRate: funding?.fundingRate ?? 0,
+      fundingIntervalHours: funding?.fundingIntervalHours ?? 8, // 默认 8h（保守）
+      oraclePrice: funding?.oraclePrice ?? 0,
+      openInterest: oi,
+    }
+    const tradeFunding: FundingData = tradeFundingData?.funding ?? {
+      fundingRate: 0,
+      fundingIntervalHours: 1, // Trade.xyz 统一 1h
+      oraclePrice: 0,
+      openInterest: 0,
+    }
+
+    snapshots.push({ asset, asterVwap, asterFunding, tradeVwap, tradeFunding })
+  }
+
+  return snapshots
+}
+
+function detectSignals(
+  snapshots: readonly MarketSnapshot[],
+  config: TradingConfig,
+  activeAssets: ReadonlySet<string>,
+): ArbitrageSignal[] {
+  const signals: ArbitrageSignal[] = []
+
+  for (const snap of snapshots) {
+    // 跳过已有持仓的资产
+    if (activeAssets.has(snap.asset.name)) continue
+
+    const { asterVwap, tradeVwap, asterFunding, tradeFunding } = snap
+
+    // 跳过无价格数据的资产
+    if (asterVwap.mid === 0 || tradeVwap.mid === 0) continue
+
+    // 可执行价差（VWAP bid/ask — 实际跨越 bid-ask 后的真实价差）
+    const execSpreadAsterHigh = tradeVwap.vwapAsk > 0
+      ? (asterVwap.vwapBid - tradeVwap.vwapAsk) / tradeVwap.vwapAsk * 100
+      : 0
+    const execSpreadTradeHigh = asterVwap.vwapAsk > 0
+      ? (tradeVwap.vwapBid - asterVwap.vwapAsk) / asterVwap.vwapAsk * 100
+      : 0
+
+    // 确定方向和可执行价差
+    let direction: TradeDirection
+    let execSpreadPct: number
+
+    if (execSpreadAsterHigh > execSpreadTradeHigh) {
+      direction = "long_trade_short_aster"
+      execSpreadPct = execSpreadAsterHigh
+    } else {
+      direction = "long_aster_short_trade"
+      execSpreadPct = execSpreadTradeHigh
+    }
+
+    if (execSpreadPct <= 0) continue
+
+    // 场景分类
+    const asterSide: 1 | -1 = direction === "long_aster_short_trade" ? 1 : -1
+    const asterFr = asterFunding.fundingRate
+    const tradeFr = tradeFunding.fundingRate
+
+    // spreadPositive 应与 direction 一致：
+    // long_trade_short_aster 意味着 aster 价高（spread > 0）
+    // long_aster_short_trade 意味着 trade 价高（spread < 0）
+    const spreadPositive = direction === "long_trade_short_aster"
+
+    const { scenario, skip, needsFrVerify } = classifyScenario(
+      spreadPositive, asterSide, asterFr, tradeFr,
+    )
+    if (skip) continue // ④⑧
+
+    // daily_fr（考虑各平台不同结算周期）
+    const dailyFr = computeDailyFr(
+      asterFr, tradeFr, asterSide,
+      asterFunding.fundingIntervalHours, tradeFunding.fundingIntervalHours,
+    )
+
+    // ③⑥ 需验证 daily_fr > 0
+    if (needsFrVerify && dailyFr <= 0) continue
+
+    // 计算 net_3d_total（用可执行价差，非 mid 价差）
+    const spreadIncome = execSpreadPct / 100 * STRATEGY.notional
+    const net3dTotal = spreadIncome + dailyFr * STRATEGY.frHoldDays - STRATEGY.roundTripFee
+
+    // 入场判断
+    let trigger: EntryTrigger | null = null
+
+    if (config.entryMode === "net_3d") {
+      if (net3dTotal >= STRATEGY.targetB && execSpreadPct >= STRATEGY.targetBMinSpreadPct) {
+        trigger = "target_b"
+      } else if (net3dTotal >= STRATEGY.targetA) {
+        trigger = "target_a"
+      }
+    } else {
+      // spread_only 模式
+      if (execSpreadPct >= STRATEGY.spreadOnlyEntry) {
+        trigger = "spread_only"
+      }
+    }
+
+    if (!trigger) continue
+
+    signals.push({
+      asset: snap.asset,
+      direction,
+      execSpreadPct,
+      asterFrPer1h: asterFr,
+      tradeFrPer1h: tradeFr,
+      dailyFr,
+      scenario,
+      net3dTotal,
+      trigger,
+      asterBuyPrice: asterVwap.vwapAsk,
+      asterSellPrice: asterVwap.vwapBid,
+      tradeBuyPrice: tradeVwap.vwapAsk,
+      tradeSellPrice: tradeVwap.vwapBid,
+    })
+  }
+
+  // 按 net_3d 降序，优先执行最优信号
+  return signals.sort((a, b) => b.net3dTotal - a.net3dTotal)
+}
+
+// ============================================================
+// 开仓执行
+// ============================================================
+
+async function executeEntry(
+  signal: ArbitrageSignal,
+  asterdex: AsterdexClient,
+  tradexyz: TradeXyzClient,
+  positions: PositionManager,
+  config: TradingConfig,
+): Promise<void> {
+  const { asset, direction } = signal
+
+  // 计算数量：$100 名义 / 当前价格
+  const asterPrice = direction === "long_aster_short_trade" ? signal.asterBuyPrice : signal.asterSellPrice
+  const tradePrice = direction === "long_aster_short_trade" ? signal.tradeSellPrice : signal.tradeBuyPrice
+  const asterQty = (STRATEGY.notional / asterPrice).toFixed(4)
+  const tradeQty = (STRATEGY.notional / tradePrice).toFixed(4)
+
+  // 创建仓位记录
+  const pos = positions.createPosition({
+    asset: asset.name,
+    trigger: signal.trigger,
+    scenario: signal.scenario,
+    direction,
+    spreadPct: signal.execSpreadPct,
+    dailyFr: signal.dailyFr,
+    net3d: signal.net3dTotal,
+    dryRun: config.dryRun,
+    asterSymbol: asset.asterdex!,
+    tradeSymbol: asset.tradexyz!,
+  })
+
+  console.log(
+    `\x1b[36m[ENTRY]\x1b[0m ${config.dryRun ? "[DRY_RUN] " : ""}` +
+    `${asset.name} ${signal.scenario} ${signal.trigger}` +
+    ` | exec_spread: ${signal.execSpreadPct.toFixed(4)}%` +
+    ` | daily_fr: $${signal.dailyFr.toFixed(4)}` +
+    ` | net_3d: $${signal.net3dTotal.toFixed(4)}`,
+  )
+
+  if (config.dryRun) {
+    // DRY_RUN：模拟成交
+    positions.updateLegFill(pos.id, "asterdex", {
+      orderId: 0,
+      price: asterPrice,
+      size: parseFloat(asterQty),
+    })
+    positions.updateLegFill(pos.id, "tradexyz", {
+      orderId: 0,
+      price: tradePrice,
+      size: parseFloat(tradeQty),
+    })
+    positions.activatePosition(pos.id)
+    console.log(
+      `\x1b[90m  DRY_RUN: Aster ${direction === "long_aster_short_trade" ? "BUY" : "SELL"} ${asterQty} @ $${asterPrice.toFixed(2)}` +
+      ` | Trade ${direction === "long_aster_short_trade" ? "SELL" : "BUY"} ${tradeQty} @ $${tradePrice.toFixed(2)}\x1b[0m`,
+    )
+    return
+  }
+
+  // 实盘：并行下单（LIMIT IOC + 3% 滑点保护，避免 MARKET 单在薄 orderbook 上极端成交）
+  const asterSide = direction === "long_aster_short_trade" ? "BUY" as const : "SELL" as const
+  const tradeIsBuy = direction === "long_aster_short_trade" ? false : true
+  const asterLimitPrice = (asterSide === "BUY"
+    ? asterPrice * (1 + 0.03)
+    : asterPrice * (1 - 0.03)
+  ).toFixed(2)
+
+  const [asterResult, tradeResult] = await Promise.allSettled([
+    asterdex.placeOrder({
+      symbol: asset.asterdex!,
+      side: asterSide,
+      type: "LIMIT",
+      quantity: asterQty,
+      price: asterLimitPrice,
+      timeInForce: "IOC",
+    }),
+    tradexyz.placeOrder({
+      coin: asset.tradexyz!,
+      isBuy: tradeIsBuy,
+      // IOC 加 3% 滑点缓冲，防止价格微动导致不成交
+      price: (tradeIsBuy
+        ? tradePrice * (1 + 0.03)
+        : tradePrice * (1 - 0.03)
+      ).toFixed(2),
+      size: tradeQty,
+      reduceOnly: false,
+      orderType: "Ioc",
+    }),
+  ])
+
+  const asterOk = asterResult.status === "fulfilled"
+    && (asterResult.value.status === "FILLED" || asterResult.value.status === "PARTIALLY_FILLED")
+    && parseFloat(asterResult.value.executedQty) > 0
+  const tradeOk = tradeResult.status === "fulfilled" && tradeResult.value.status === "filled"
+
+  if (asterOk && tradeOk) {
+    // 双成功
+    const asterFill = asterResult.value
+    const tradeFill = tradeResult.value
+    positions.updateLegFill(pos.id, "asterdex", {
+      orderId: asterFill.orderId,
+      price: parseFloat(asterFill.avgPrice),
+      size: parseFloat(asterFill.executedQty),
+    })
+    positions.updateLegFill(pos.id, "tradexyz", {
+      orderId: tradeFill.oid!,
+      price: parseFloat(tradeFill.avgPrice!),
+      size: parseFloat(tradeFill.filledSize!),
+    })
+    positions.activatePosition(pos.id)
+    console.log(`\x1b[32m  ✓ 双腿成交\x1b[0m Aster @ $${asterFill.avgPrice} | Trade @ $${tradeFill.avgPrice}`)
+  } else if (asterOk && !tradeOk) {
+    // Aster 成功，Trade 失败 → 回滚 Aster
+    console.error(`\x1b[31m  ✗ Trade 腿失败，回滚 Aster\x1b[0m`)
+    const reason = tradeResult.status === "rejected"
+      ? tradeResult.reason?.message ?? "rejected"
+      : tradeResult.value.error ?? "not filled"
+    try {
+      const rollbackSide = asterSide === "BUY" ? "SELL" as const : "BUY" as const
+      const rollbackPrice = (rollbackSide === "SELL"
+        ? asterPrice * (1 - 0.03)
+        : asterPrice * (1 + 0.03)
+      ).toFixed(2)
+      await asterdex.placeOrder({
+        symbol: asset.asterdex!,
+        side: rollbackSide,
+        type: "LIMIT",
+        quantity: asterResult.value.executedQty,
+        price: rollbackPrice,
+        timeInForce: "IOC",
+        reduceOnly: true,
+      })
+    } catch (rollbackErr) {
+      console.error(`\x1b[31m  ✗✗ Aster 回滚也失败！需要手动处理\x1b[0m`, rollbackErr)
+    }
+    positions.markFailed(pos.id, `Trade leg failed: ${reason}`)
+  } else if (!asterOk && tradeOk) {
+    // Trade 成功，Aster 失败 → 回滚 Trade
+    console.error(`\x1b[31m  ✗ Aster 腿失败，回滚 Trade\x1b[0m`)
+    const reason = asterResult.status === "rejected"
+      ? asterResult.reason?.message ?? "rejected"
+      : "not filled"
+    try {
+      // 回滚方向与开仓相反，加 3% 滑点保护
+      const rollbackIsBuy = !tradeIsBuy
+      const rollbackPrice = rollbackIsBuy
+        ? (tradePrice * (1 + 0.03)).toFixed(2)
+        : (tradePrice * (1 - 0.03)).toFixed(2)
+      await tradexyz.placeOrder({
+        coin: asset.tradexyz!,
+        isBuy: rollbackIsBuy,
+        price: rollbackPrice,
+        size: tradeResult.value.filledSize!,
+        reduceOnly: true,
+        orderType: "Ioc",
+      })
+    } catch (rollbackErr) {
+      console.error(`\x1b[31m  ✗✗ Trade 回滚也失败！需要手动处理\x1b[0m`, rollbackErr)
+    }
+    positions.markFailed(pos.id, `Aster leg failed: ${reason}`)
+  } else {
+    // 双失败
+    const asterReason = asterResult.status === "rejected" ? asterResult.reason?.message : "not filled"
+    const tradeReason = tradeResult.status === "rejected" ? tradeResult.reason?.message : "not filled"
+    positions.markFailed(pos.id, `Both legs failed: Aster=${asterReason}, Trade=${tradeReason}`)
+    console.error(`\x1b[31m  ✗ 双腿均失败\x1b[0m`)
+  }
+}
+
+// ============================================================
+// PnL 计算
+// ============================================================
+
+/**
+ * 根据入场和出场实际成交价计算 PnL
+ * 如果 exitPrice 不可用（部分平仓失败），使用入场价估算（PnL=0）
+ */
+function computeClosePnl(
+  pos: Position,
+  asterExitPrice?: number,
+  tradeExitPrice?: number,
+): { spreadIncome: number; frIncomeActual: number; feePaid: number; netActual: number } {
+  const asterEntry = pos.legs.asterdex.fillPrice ?? 0
+  const tradeEntry = pos.legs.tradexyz.fillPrice ?? 0
+  const asterExit = asterExitPrice ?? asterEntry
+  const tradeExit = tradeExitPrice ?? tradeEntry
+
+  // 每腿 PnL = notional × (exit/entry - 1) × side
+  const asterPnl = asterEntry > 0
+    ? STRATEGY.notional * (asterExit / asterEntry - 1) * pos.legs.asterdex.side
+    : 0
+  const tradePnl = tradeEntry > 0
+    ? STRATEGY.notional * (tradeExit / tradeEntry - 1) * pos.legs.tradexyz.side
+    : 0
+
+  const spreadIncome = asterPnl + tradePnl
+
+  // 从 frHistory 计算实际 FR 收入（按轮询间隔加权）
+  const frIncomeActual = pos.frHistory.reduce((sum, snap) => {
+    // 每个快照代表一个 pollInterval 的 FR 收入
+    return sum + snap.dailyFr / 24 / 3600 * (STRATEGY.pollIntervalMs / 1000)
+  }, 0)
+
+  return {
+    spreadIncome,
+    frIncomeActual,
+    feePaid: STRATEGY.roundTripFee,
+    netActual: spreadIncome + frIncomeActual - STRATEGY.roundTripFee,
+  }
+}
+
+// ============================================================
+// 平仓执行
+// ============================================================
+
+async function executeExit(
+  pos: Position,
+  trigger: ExitTrigger,
+  asterdex: AsterdexClient,
+  tradexyz: TradeXyzClient,
+  positions: PositionManager,
+  config: TradingConfig,
+  snapshot?: MarketSnapshot,
+): Promise<void> {
+  positions.markClosing(pos.id, trigger)
+
+  console.log(
+    `\x1b[33m[EXIT]\x1b[0m ${config.dryRun ? "[DRY_RUN] " : ""}` +
+    `${pos.asset} | trigger: ${trigger}` +
+    ` | held: ${((Date.now() - pos.openStartTimestamp) / 3_600_000).toFixed(1)}h`,
+  )
+
+  if (config.dryRun) {
+    // DRY_RUN：用 VWAP 价格模拟平仓（多头卖 vwapBid，空头买 vwapAsk）
+    const asterExitPrice = snapshot
+      ? (pos.legs.asterdex.side === 1 ? snapshot.asterVwap.vwapBid : snapshot.asterVwap.vwapAsk)
+      : undefined
+    const tradeExitPrice = snapshot
+      ? (pos.legs.tradexyz.side === 1 ? snapshot.tradeVwap.vwapBid : snapshot.tradeVwap.vwapAsk)
+      : undefined
+    const pnl = computeClosePnl(pos, asterExitPrice, tradeExitPrice)
+    positions.closePosition(pos.id, pnl)
+    console.log(`\x1b[90m  DRY_RUN: 模拟平仓完成 | net: $${pnl.netActual.toFixed(4)}\x1b[0m`)
+    return
+  }
+
+  // 实盘：反向平仓
+  const asterTotalSize = pos.legs.asterdex.fillSize
+  const tradeTotalSize = pos.legs.tradexyz.fillSize
+  if (!asterTotalSize || !tradeTotalSize) {
+    positions.markFailed(pos.id, "Missing fill size for close")
+    return
+  }
+
+  const asterCloseSide = pos.legs.asterdex.side === 1 ? "SELL" as const : "BUY" as const
+  const tradeCloseIsBuy = pos.legs.tradexyz.side === -1 // 空头平仓 = 买回
+
+  const SLIPPAGE = 0.03
+  let asterClosed = false
+  let tradeClosed = false
+  let asterRemainingSize = asterTotalSize
+  let tradeRemainingSize = tradeTotalSize
+  let asterCloseFillPrice: number | undefined
+  let tradeCloseFillPrice: number | undefined
+  // 加权平均：累计 notional 和 qty，用于多次部分成交的均价计算
+  let asterFillNotional = 0
+  let asterFillQty = 0
+  let tradeFillNotional = 0
+  let tradeFillQty = 0
+
+  for (let attempt = 0; attempt < STRATEGY.maxRetries; attempt++) {
+    // H2: 每次重试刷新限价（获取最新 orderbook）
+    let asterClosePrice: string
+    let tradeClosePrice: string
+    if (attempt === 0 && snapshot) {
+      // 首次用已有快照
+      const tradeRef = tradeCloseIsBuy ? snapshot.tradeVwap.vwapAsk : snapshot.tradeVwap.vwapBid
+      tradeClosePrice = (tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE)).toFixed(2)
+      const asterRef = asterCloseSide === "BUY" ? snapshot.asterVwap.vwapAsk : snapshot.asterVwap.vwapBid
+      asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(2)
+    } else {
+      // 重试或无快照：获取最新 orderbook
+      const [freshAsterBook, freshTradeBook] = await Promise.allSettled([
+        !asterClosed ? fetchAsterdexDepth(pos.legs.asterdex.symbol, 20) : Promise.resolve(null),
+        !tradeClosed ? fetchTradeXyzL2Book(pos.legs.tradexyz.symbol) : Promise.resolve(null),
+      ])
+      const asterBook = freshAsterBook.status === "fulfilled" ? freshAsterBook.value : null
+      const tradeBook = freshTradeBook.status === "fulfilled" ? freshTradeBook.value : null
+      if (asterBook && !asterClosed) {
+        const freshVwap = orderBookToVwapPriceData(asterBook)
+        const asterRef = asterCloseSide === "BUY" ? freshVwap.vwapAsk : freshVwap.vwapBid
+        asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(2)
+      } else {
+        const fallback = pos.legs.asterdex.fillPrice ?? 0
+        asterClosePrice = (asterCloseSide === "BUY" ? fallback * (1 + SLIPPAGE) : fallback * (1 - SLIPPAGE)).toFixed(2)
+      }
+      if (tradeBook && !tradeClosed) {
+        const freshVwap = orderBookToVwapPriceData(tradeBook)
+        const tradeRef = tradeCloseIsBuy ? freshVwap.vwapAsk : freshVwap.vwapBid
+        tradeClosePrice = (tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE)).toFixed(2)
+      } else {
+        const fallback = pos.legs.tradexyz.fillPrice ?? 0
+        tradeClosePrice = (tradeCloseIsBuy ? fallback * (1 + SLIPPAGE) : fallback * (1 - SLIPPAGE)).toFixed(2)
+      }
+    }
+
+    const promises: Promise<unknown>[] = []
+    const promiseLabels: string[] = []
+
+    if (!asterClosed) {
+      promises.push(
+        asterdex.placeOrder({
+          symbol: pos.legs.asterdex.symbol,
+          side: asterCloseSide,
+          type: "LIMIT",
+          quantity: asterRemainingSize.toFixed(4),
+          price: asterClosePrice,
+          timeInForce: "IOC",
+          reduceOnly: true,
+        }),
+      )
+      promiseLabels.push("asterdex")
+    }
+
+    if (!tradeClosed) {
+      promises.push(
+        tradexyz.placeOrder({
+          coin: pos.legs.tradexyz.symbol,
+          isBuy: tradeCloseIsBuy,
+          price: tradeClosePrice,
+          size: tradeRemainingSize.toFixed(4),
+          reduceOnly: true,
+          orderType: "Ioc",
+        }),
+      )
+      promiseLabels.push("tradexyz")
+    }
+
+    const results = await Promise.allSettled(promises)
+
+    for (let i = 0; i < results.length; i++) {
+      const label = promiseLabels[i]!
+      const result = results[i]!
+      if (label === "asterdex") {
+        if (result.status === "fulfilled") {
+          const val = result.value as { status: string; executedQty: string; avgPrice: string }
+          const filled = parseFloat(val.executedQty)
+          if ((val.status === "FILLED" || val.status === "PARTIALLY_FILLED") && filled > 0) {
+            asterFillNotional += filled * parseFloat(val.avgPrice)
+            asterFillQty += filled
+            asterRemainingSize -= filled
+            // C2: 只有全部平完才标记 closed（容忍 0.0001 精度误差）
+            if (asterRemainingSize < 0.0001) {
+              asterClosed = true
+              asterCloseFillPrice = asterFillQty > 0 ? asterFillNotional / asterFillQty : undefined
+            }
+          }
+        }
+      } else {
+        if (result.status === "fulfilled" && (result.value as { status: string }).status === "filled") {
+          const val = result.value as { filledSize?: string; avgPrice?: string }
+          const filled = parseFloat(val.filledSize ?? "0")
+          if (filled > 0) {
+            tradeFillNotional += filled * parseFloat(val.avgPrice ?? "0")
+            tradeFillQty += filled
+            tradeRemainingSize -= filled
+            if (tradeRemainingSize < 0.0001) {
+              tradeClosed = true
+              tradeCloseFillPrice = tradeFillQty > 0 ? tradeFillNotional / tradeFillQty : undefined
+            }
+          }
+        }
+      }
+    }
+
+    if (asterClosed && tradeClosed) {
+      const pnl = computeClosePnl(pos, asterCloseFillPrice, tradeCloseFillPrice)
+      positions.closePosition(pos.id, pnl)
+      console.log(`\x1b[32m  ✓ 双腿平仓完成\x1b[0m`)
+      return
+    }
+
+    console.error(
+      `\x1b[31m  ✗ 平仓尝试 ${attempt + 1}/${STRATEGY.maxRetries}\x1b[0m` +
+      ` Aster: ${asterClosed ? "ok" : `remaining ${asterRemainingSize.toFixed(4)}`}` +
+      ` | Trade: ${tradeClosed ? "ok" : `remaining ${tradeRemainingSize.toFixed(4)}`}`,
+    )
+
+    if (attempt < STRATEGY.maxRetries - 1) {
+      await Bun.sleep(STRATEGY.retryDelaysMs[attempt]!)
+    }
+  }
+
+  // 部分成功也记录 PnL（用加权均价）
+  if (asterFillQty > 0) asterCloseFillPrice = asterFillNotional / asterFillQty
+  if (tradeFillQty > 0) tradeCloseFillPrice = tradeFillNotional / tradeFillQty
+
+  if (asterClosed || tradeClosed || asterFillQty > 0 || tradeFillQty > 0) {
+    const pnl = computeClosePnl(pos, asterCloseFillPrice, tradeCloseFillPrice)
+    positions.closePosition(pos.id, pnl)
+    console.error(
+      `\x1b[31m[CRITICAL] ${pos.asset} 平仓不完整！` +
+      `Aster: ${asterClosed ? "ok" : `剩余 ${asterRemainingSize.toFixed(4)}`} | ` +
+      `Trade: ${tradeClosed ? "ok" : `剩余 ${tradeRemainingSize.toFixed(4)}`}` +
+      ` — 需手动处理\x1b[0m`,
+    )
+  } else {
+    console.error(`\x1b[31m[CRITICAL] ${pos.asset} 平仓 ${STRATEGY.maxRetries} 次均失败！需手动处理\x1b[0m`)
+  }
+}
+
+// ============================================================
+// 持仓监控
+// ============================================================
+
+async function monitorPositions(
+  snapshots: readonly MarketSnapshot[],
+  positions: PositionManager,
+  asterdex: AsterdexClient,
+  tradexyz: TradeXyzClient,
+  config: TradingConfig,
+): Promise<void> {
+  const activePositions = positions.getActive()
+  if (activePositions.length === 0) return
+
+  const snapshotMap = new Map(snapshots.map(s => [s.asset.name, s]))
+
+  for (const pos of activePositions) {
+    const snap = snapshotMap.get(pos.asset)
+    if (!snap) continue
+
+    // H1: 按仓位入场方向计算当前价差（不取 max，确保价差穿越零点时触发收敛退出）
+    // long_trade_short_aster 入场时 Aster 价高（asterHigh > 0），收敛时 asterHigh → 0 或变负
+    // long_aster_short_trade 入场时 Trade 价高（tradeHigh > 0），收敛时 tradeHigh → 0 或变负
+    let currentExecSpreadPct: number
+    if (pos.direction === "long_trade_short_aster") {
+      currentExecSpreadPct = snap.tradeVwap.vwapAsk > 0
+        ? (snap.asterVwap.vwapBid - snap.tradeVwap.vwapAsk) / snap.tradeVwap.vwapAsk * 100
+        : 0
+    } else {
+      currentExecSpreadPct = snap.asterVwap.vwapAsk > 0
+        ? (snap.tradeVwap.vwapBid - snap.asterVwap.vwapAsk) / snap.asterVwap.vwapAsk * 100
+        : 0
+    }
+
+    // 当前 daily_fr（考虑各平台不同结算周期）
+    const asterSide = pos.legs.asterdex.side
+    const currentDailyFr = computeDailyFr(
+      snap.asterFunding.fundingRate,
+      snap.tradeFunding.fundingRate,
+      asterSide,
+      snap.asterFunding.fundingIntervalHours,
+      snap.tradeFunding.fundingIntervalHours,
+    )
+
+    // 记录 FR 快照
+    positions.addFrSnapshot(pos.id, { timestamp: Date.now(), dailyFr: currentDailyFr })
+
+    // 更新单腿浮亏（用 VWAP 价格估算，模拟实际平仓价）
+    let asterPnl = 0
+    let tradePnl = 0
+
+    if (pos.legs.asterdex.fillPrice && pos.legs.tradexyz.fillPrice) {
+      const asterEntry = pos.legs.asterdex.fillPrice
+      const tradeEntry = pos.legs.tradexyz.fillPrice
+      // 平仓时：多头用 vwapBid（卖出），空头用 vwapAsk（买回）
+      const asterExitPrice = pos.legs.asterdex.side === 1 ? snap.asterVwap.vwapBid : snap.asterVwap.vwapAsk
+      const tradeExitPrice = pos.legs.tradexyz.side === 1 ? snap.tradeVwap.vwapBid : snap.tradeVwap.vwapAsk
+      asterPnl = STRATEGY.notional * (asterExitPrice / asterEntry - 1) * pos.legs.asterdex.side
+      tradePnl = STRATEGY.notional * (tradeExitPrice / tradeEntry - 1) * pos.legs.tradexyz.side
+    }
+
+    positions.updateLegPnl(pos.id, "asterdex", asterPnl)
+    positions.updateLegPnl(pos.id, "tradexyz", tradePnl)
+
+    // 检查出场条件
+    const exitTrigger = positions.checkExitConditions(
+      pos,
+      currentExecSpreadPct,
+      currentDailyFr,
+      { asterdex: asterPnl, tradexyz: tradePnl },
+    )
+
+    if (exitTrigger) {
+      await executeExit(pos, exitTrigger, asterdex, tradexyz, positions, config, snap)
+    }
+  }
+
+  positions.save() // 统一 save FR 快照和 PnL 更新
+}
+
+// ============================================================
+// 主循环
+// ============================================================
+
+async function runTrader(): Promise<void> {
+  const config = loadConfig()
+  const positions = new PositionManager()
+
+  console.log("\x1b[36m")
+  console.log("╔══════════════════════════════════════════════════════════════╗")
+  console.log("║         跨平台套利交易器 v1.0                               ║")
+  console.log("║  平台: AsterDEX × Trade.xyz | 纯 Taker 模式                ║")
+  console.log(`║  模式: ${config.dryRun ? "DRY_RUN（模拟）" : "LIVE（实盘）  "}  ` +
+    `入场: ${config.entryMode.padEnd(12)}              ║`)
+  console.log(`║  轮询: ${STRATEGY.pollIntervalMs / 1000}s | ` +
+    `名义: $${STRATEGY.notional}/腿 | ` +
+    `费用: $${STRATEGY.roundTripFee}/回合             ║`)
+  console.log("╚══════════════════════════════════════════════════════════════╝")
+  console.log("\x1b[0m")
+
+  if (!config.dryRun) {
+    console.log("\x1b[31m⚠️  实盘模式！真实资金将被使用。\x1b[0m")
+  }
+
+  // 初始化交易客户端
+  const asterdex = new AsterdexClient(config.asterdex.apiKey, config.asterdex.secretKey)
+  const tradexyz = new TradeXyzClient(config.tradexyz.privateKey)
+  await tradexyz.initialize()
+
+  // C3: 设置杠杆和保证金模式（防止平台默认高杠杆导致爆仓距离过近）
+  if (!config.dryRun) {
+    const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz)
+    console.log(`\x1b[90m设置杠杆 ${STRATEGY.leverage}x + ISOLATED 模式...\x1b[0m`)
+    for (const asset of eligible) {
+      try {
+        await asterdex.setLeverage(asset.asterdex!, STRATEGY.leverage)
+        await asterdex.setMarginType(asset.asterdex!, "ISOLATED")
+      } catch (err) {
+        console.error(`\x1b[33m  Aster ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
+      }
+      try {
+        await tradexyz.setLeverage(asset.tradexyz!, STRATEGY.leverage, false)
+      } catch (err) {
+        console.error(`\x1b[33m  Trade ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
+      }
+    }
+    console.log(`\x1b[90m杠杆设置完成\x1b[0m`)
+  }
+
+  // 检查孤儿仓位（崩溃恢复）
+  const orphanOpening = positions.getOpening()
+  if (orphanOpening.length > 0) {
+    console.log(`\x1b[33m⚠️  发现 ${orphanOpening.length} 个 "opening" 状态的孤儿仓位（可能是上次崩溃遗留）:\x1b[0m`)
+    for (const p of orphanOpening) {
+      console.log(`  ${p.asset} ${p.scenario} — 标记为 failed`)
+      positions.markFailed(p.id, "Orphan position from previous crash — marked failed on restart")
+    }
+  }
+  const orphanClosing = positions.getAll().filter(p => p.status === "closing")
+  if (orphanClosing.length > 0) {
+    console.log(`\x1b[31m⚠️  发现 ${orphanClosing.length} 个 "closing" 状态的仓位（平仓可能未完成）:\x1b[0m`)
+    for (const p of orphanClosing) {
+      console.log(`  \x1b[31m${p.asset} — 需手动检查平台实际持仓！\x1b[0m`)
+    }
+  }
+
+  // 显示已有持仓
+  const existingActive = positions.getActive()
+  if (existingActive.length > 0) {
+    console.log(`\n已有 ${existingActive.length} 个活跃仓位:`)
+    for (const p of existingActive) {
+      console.log(`  ${p.asset} ${p.scenario} ${p.direction} | exec_spread: ${p.spreadPctAtEntry.toFixed(4)}%`)
+    }
+    console.log()
+  }
+
+  // L3: 优雅退出 — 设置标志后等待当前轮次自然结束，不立刻 process.exit
+  let shuttingDown = false
+  const shutdown = () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log("\n\x1b[33m[SHUTDOWN]\x1b[0m 收到退出信号，等待当前轮次完成后退出...")
+  }
+  process.on("SIGINT", shutdown)
+  process.on("SIGTERM", shutdown)
+
+  // 主循环
+  let round = 0
+
+  while (!shuttingDown) {
+    round++
+    const startTime = Date.now()
+
+    try {
+      // 获取市场数据
+      const snapshots = await fetchMarketSnapshots()
+
+      // 监控已有仓位
+      await monitorPositions(snapshots, positions, asterdex, tradexyz, config)
+
+      // 检测新信号（有活跃仓位时仍检测，但同资产不重复开仓）
+      const activeAssets = new Set(positions.getActive().map(p => p.asset))
+      const signals = detectSignals(snapshots, config, activeAssets)
+
+      // 执行最优信号（每轮最多开 1 个新仓）
+      if (signals.length > 0 && !shuttingDown) {
+        await executeEntry(signals[0]!, asterdex, tradexyz, positions, config)
+      }
+
+      const elapsed = Date.now() - startTime
+      const activeCount = positions.getActive().length
+
+      // 状态行
+      if (signals.length > 0) {
+        const best = signals[0]!
+        console.log(
+          `\x1b[90m[#${round}]\x1b[0m` +
+          ` ${snapshots.length} 资产 | ${activeCount} 持仓` +
+          ` | 最优信号: ${best.asset.name} ${best.scenario} exec=${best.execSpreadPct.toFixed(3)}% net3d=$${best.net3dTotal.toFixed(3)}` +
+          ` | ${elapsed}ms`,
+        )
+      } else {
+        console.log(
+          `\x1b[90m[#${round}] ${snapshots.length} 资产 | ${activeCount} 持仓 | 无信号 | ${elapsed}ms\x1b[0m`,
+        )
+      }
+    } catch (err) {
+      console.error(`\x1b[31m[#${round}] 错误:\x1b[0m`, err)
+    }
+
+    if (!shuttingDown) {
+      await Bun.sleep(STRATEGY.pollIntervalMs)
+    }
+  }
+
+  // 循环结束，保存并退出
+  positions.save()
+  const activeCount = positions.getActive().length
+  console.log(`\x1b[33m[SHUTDOWN]\x1b[0m 完成。活跃仓位 ${activeCount} 个（已保留，下次启动继续监控）。`)
+}
+
+runTrader()

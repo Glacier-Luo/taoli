@@ -72,6 +72,7 @@ async function fetchAsterdexVwapAndFunding(
   const vwap = orderBookToVwapPriceData(book)
   const funding: FundingData = {
     fundingRate: fundingData?.fundingRate ?? 0,
+    fundingIntervalHours: fundingData?.fundingIntervalHours ?? 8,
     oraclePrice: fundingData?.oraclePrice ?? 0,
     openInterest: oi,
   }

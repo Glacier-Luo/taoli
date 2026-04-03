@@ -7,6 +7,7 @@
     "monitor": "bun run index.ts",
     "record": "bun run recorder.ts",
     "analyze": "bun run analyze_spread.ts",
+    "trade": "bun run trader.ts",
     "lint": "bunx tsc --noEmit"
   },
   "devDependencies": {
@@ -16,7 +17,9 @@
     "typescript": "^5"
   },
   "dependencies": {
+    "@nktkas/hyperliquid": "^0.32.2",
     "hyparquet": "^1.25.2",
-    "hyparquet-writer": "^0.13.0"
+    "hyparquet-writer": "^0.13.0",
+    "viem": "^2.47.6"
   }
 }

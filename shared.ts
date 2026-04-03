@@ -46,9 +46,10 @@ export interface VwapPriceData extends PriceData {
 }
 
 export interface FundingData {
-  fundingRate: number   // 当前 funding rate
-  oraclePrice: number   // 预言机价格
-  openInterest: number  // 未平仓合约量
+  fundingRate: number           // 当前 funding rate（per interval）
+  fundingIntervalHours: number  // 结算周期（小时），AsterDEX 因资产而异（1/2/4/8h），Trade.xyz 统一 1h
+  oraclePrice: number           // 预言机价格
+  openInterest: number          // 未平仓合约量
 }
 
 export type Platform = "asterdex" | "tradexyz" | "ostium"
@@ -159,6 +160,51 @@ export async function fetchAsterdexDepth(symbol: string, limit: number = 20): Pr
   }
 }
 
+/**
+ * AsterDEX 资金费率结算周期缓存
+ * 从 /bapi/ 端点批量获取，因为 premiumIndex 不含 fundingIntervalHours
+ * AsterDEX 的结算周期因资产而异：CL/EWY/NATGAS=1h, XAU/XAG=4h, 股票类=8h
+ */
+let _asterFundingIntervalCache: Map<string, number> | null = null
+let _asterFundingIntervalCacheTime = 0
+const FUNDING_INTERVAL_CACHE_TTL_MS = 3_600_000 // 1 小时过期
+
+export async function fetchAsterdexFundingIntervals(): Promise<Map<string, number>> {
+  // 缓存有效且有内容时直接返回
+  if (_asterFundingIntervalCache && _asterFundingIntervalCache.size > 0
+    && Date.now() - _asterFundingIntervalCacheTime < FUNDING_INTERVAL_CACHE_TTL_MS) {
+    return _asterFundingIntervalCache
+  }
+
+  const cache = new Map<string, number>()
+  try {
+    const res = await fetch("https://www.asterdex.com/bapi/futures/v1/public/future/common/real-time-funding-rate")
+    if (res.ok) {
+      const data = await res.json() as { data: Array<{ symbol: string; fundingIntervalHours: number }> }
+      for (const item of (data.data ?? data as unknown as Array<{ symbol: string; fundingIntervalHours: number }>)) {
+        if (item.symbol && item.fundingIntervalHours) {
+          cache.set(item.symbol, item.fundingIntervalHours)
+        }
+      }
+    }
+  } catch {
+    // 获取失败：不更新缓存，下次重试
+  }
+  // 只有成功获取到数据才更新缓存
+  if (cache.size > 0) {
+    _asterFundingIntervalCache = cache
+    _asterFundingIntervalCacheTime = Date.now()
+  }
+  // 返回新数据或旧缓存（旧缓存可能过期但总比空好）
+  return _asterFundingIntervalCache ?? cache
+}
+
+/** 清除缓存（用于测试） */
+export function clearAsterdexFundingIntervalCache(): void {
+  _asterFundingIntervalCache = null
+  _asterFundingIntervalCacheTime = 0
+}
+
 export async function fetchAsterdexFunding(symbol: string): Promise<FundingData | null> {
   const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/premiumIndex?symbol=${symbol}`)
   if (!res.ok) return null
@@ -171,8 +217,13 @@ export async function fetchAsterdexFunding(symbol: string): Promise<FundingData 
     interestRate: string
   }
 
+  // 获取该资产的结算周期，默认 8h（保守，不高估 FR 收入）
+  const intervals = await fetchAsterdexFundingIntervals()
+  const intervalHours = intervals.get(symbol) ?? 8
+
   return {
     fundingRate: parseFloat(data.lastFundingRate),
+    fundingIntervalHours: intervalHours,
     oraclePrice: parseFloat(data.indexPrice),
     openInterest: 0, // premiumIndex 不含 OI，另取
   }
@@ -227,6 +278,7 @@ export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData
         price: { bid: mid, ask: mid, mid, timestamp: Date.now() },
         funding: {
           fundingRate: parseFloat(ctx.funding),
+          fundingIntervalHours: 1, // Trade.xyz (Hyperliquid) 统一 1h 结算
           oraclePrice: parseFloat(ctx.oraclePx),
           openInterest: parseFloat(ctx.openInterest),
         },
