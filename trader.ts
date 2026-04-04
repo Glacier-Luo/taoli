@@ -7,10 +7,13 @@ import {
   type OrderBookData,
   type VwapPriceData,
   type FundingData,
+  type AsterdexPrecision,
+  type TradeXyzAssetData,
   TRACKED_ASSETS,
   fetchAsterdexDepth,
   fetchAsterdexFunding,
   fetchAsterdexOpenInterest,
+  fetchAsterdexPrecision,
   fetchTradeXyzMeta,
   fetchTradeXyzL2Book,
   fetchOstiumPricesRaw,
@@ -106,6 +109,28 @@ function computeDailyFr(
 }
 
 // ============================================================
+// 精度缓存（由 fetchMarketSnapshots 更新）
+// ============================================================
+
+// AsterDEX: symbol → { priceDp, sizeDp }
+const asterPrecisionCache = new Map<string, AsterdexPrecision>()
+// Trade.xyz: coin → szDecimals
+const tradeSzDecimalsCache = new Map<string, number>()
+
+/** 根据缓存获取价格小数位数，默认 2 */
+function getAsterPriceDp(symbol: string): number {
+  return asterPrecisionCache.get(symbol)?.priceDp ?? 2
+}
+/** 根据缓存获取数量小数位数，默认 4 */
+function getAsterSizeDp(symbol: string): number {
+  return asterPrecisionCache.get(symbol)?.sizeDp ?? 4
+}
+/** 根据缓存获取 Trade.xyz 数量小数位数，默认 4 */
+function getTradeSzDecimals(coin: string): number {
+  return tradeSzDecimalsCache.get(coin) ?? 4
+}
+
+// ============================================================
 // 信号检测
 // ============================================================
 
@@ -117,10 +142,10 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
   const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz && (!assetSet || assetSet.has(a.name)))
 
   // 并行获取数据（用 allSettled 防止单资产失败导致全部丢失）
-  // M1: 同时获取 Ostium 价格（含 isMarketOpen 市场开放状态）
-  const allResults = await Promise.allSettled([
+  const [tradeMetaResult, ostiumResult, asterPrecisionResult, ...asterSettled] = await Promise.allSettled([
     fetchTradeXyzMeta(),
     fetchOstiumPricesRaw(),
+    fetchAsterdexPrecision(),
     ...eligible.map(async asset => {
       const [book, funding, oi] = await Promise.all([
         fetchAsterdexDepth(asset.asterdex!, 20),
@@ -132,22 +157,27 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
   ])
 
   // tradeMeta 失败则整轮跳过
-  if (allResults[0]!.status === "rejected") {
-    console.error(`\x1b[31m  Trade.xyz meta 获取失败\x1b[0m`, allResults[0]!.reason)
+  if (tradeMetaResult.status === "rejected") {
+    console.error(`\x1b[31m  Trade.xyz meta 获取失败\x1b[0m`, tradeMetaResult.reason)
     return snapshots
   }
-  const tradeMeta = allResults[0]!.value as Awaited<ReturnType<typeof fetchTradeXyzMeta>>
+  const tradeMeta = tradeMetaResult.value
 
-  // M1: Ostium 市场开放状态（失败时返回空 Map，不阻塞主流程）
-  const ostiumPrices = allResults[1]!.status === "fulfilled"
-    ? allResults[1]!.value as Awaited<ReturnType<typeof fetchOstiumPricesRaw>>
-    : new Map()
+  // 更新精度缓存
+  if (asterPrecisionResult.status === "fulfilled") {
+    for (const [k, v] of asterPrecisionResult.value) asterPrecisionCache.set(k, v)
+  }
+  for (const [coin, data] of tradeMeta) tradeSzDecimalsCache.set(coin, data.szDecimals)
+
+  // Ostium 市场开放状态（失败时返回空 Map，不阻塞主流程）
+  const ostiumPrices = ostiumResult.status === "fulfilled"
+    ? ostiumResult.value
+    : new Map<string, import("./shared").OstiumPriceEntry>()
 
   const asterResults: { asset: AssetMapping; book: OrderBookData | null; funding: FundingData | null; oi: number }[] = []
-  for (let i = 2; i < allResults.length; i++) {
-    const r = allResults[i]!
+  for (const r of asterSettled) {
     if (r.status === "fulfilled") {
-      asterResults.push(r.value as any)
+      asterResults.push(r.value)
     }
   }
 
@@ -318,8 +348,8 @@ function detectSignals(
 
 async function executeEntry(
   signal: ArbitrageSignal,
-  asterdex: AsterdexClient,
-  tradexyz: TradeXyzClient,
+  asterdex: AsterdexClient | null,
+  tradexyz: TradeXyzClient | null,
   positions: PositionManager,
   config: TradingConfig,
 ): Promise<void> {
@@ -329,8 +359,8 @@ async function executeEntry(
   if (!config.dryRun) {
     try {
       const [asterAccount, tradeAccount] = await Promise.all([
-        asterdex.getAccountInfo(),
-        tradexyz.getAccountInfo(),
+        asterdex!.getAccountInfo(),
+        tradexyz!.getAccountInfo(),
       ])
       const asterAvailable = parseFloat(asterAccount.availableBalance)
       const tradeAvailable = parseFloat(tradeAccount.withdrawable)
@@ -361,11 +391,13 @@ async function executeEntry(
     }
   }
 
-  // 计算数量：$100 名义 / 当前价格
+  // 计算数量：$100 名义 / 当前价格（精度从平台 API 获取）
   const asterPrice = direction === "long_aster_short_trade" ? signal.asterBuyPrice : signal.asterSellPrice
   const tradePrice = direction === "long_aster_short_trade" ? signal.tradeSellPrice : signal.tradeBuyPrice
-  const asterQty = (STRATEGY.notional / asterPrice).toFixed(4)
-  const tradeQty = (STRATEGY.notional / tradePrice).toFixed(4)
+  const asterSizeDp = getAsterSizeDp(asset.asterdex!)
+  const tradeSizeDp = getTradeSzDecimals(asset.tradexyz!)
+  const asterQty = (STRATEGY.notional / asterPrice).toFixed(asterSizeDp)
+  const tradeQty = (STRATEGY.notional / tradePrice).toFixed(tradeSizeDp)
 
   // 创建仓位记录
   const pos = positions.createPosition({
@@ -412,13 +444,14 @@ async function executeEntry(
   // 实盘：并行下单（LIMIT IOC + 3% 滑点保护，避免 MARKET 单在薄 orderbook 上极端成交）
   const asterSide = direction === "long_aster_short_trade" ? "BUY" as const : "SELL" as const
   const tradeIsBuy = direction === "long_aster_short_trade" ? false : true
+  const asterPriceDp = getAsterPriceDp(asset.asterdex!)
   const asterLimitPrice = (asterSide === "BUY"
     ? asterPrice * (1 + 0.03)
     : asterPrice * (1 - 0.03)
-  ).toFixed(2)
+  ).toFixed(asterPriceDp)
 
   const [asterResult, tradeResult] = await Promise.allSettled([
-    asterdex.placeOrder({
+    asterdex!.placeOrder({
       symbol: asset.asterdex!,
       side: asterSide,
       type: "LIMIT",
@@ -426,10 +459,11 @@ async function executeEntry(
       price: asterLimitPrice,
       timeInForce: "IOC",
     }),
-    tradexyz.placeOrder({
+    tradexyz!.placeOrder({
       coin: asset.tradexyz!,
       isBuy: tradeIsBuy,
       // IOC 加 3% 滑点缓冲，防止价格微动导致不成交
+      // Hyperliquid 价格精度为 5 位有效数字，toFixed(2) 对所有当前资产足够
       price: (tradeIsBuy
         ? tradePrice * (1 + 0.03)
         : tradePrice * (1 - 0.03)
@@ -498,8 +532,8 @@ async function executeEntry(
       const rollbackPrice = (rollbackSide === "SELL"
         ? actualAsterPrice * (1 - 0.03)
         : actualAsterPrice * (1 + 0.03)
-      ).toFixed(2)
-      const rollbackResult = await asterdex.placeOrder({
+      ).toFixed(asterPriceDp)
+      const rollbackResult = await asterdex!.placeOrder({
         symbol: asset.asterdex!,
         side: rollbackSide,
         type: "LIMIT",
@@ -540,7 +574,7 @@ async function executeEntry(
       const rollbackPrice = rollbackIsBuy
         ? (actualTradePrice * (1 + 0.03)).toFixed(2)
         : (actualTradePrice * (1 - 0.03)).toFixed(2)
-      const rollbackResult = await tradexyz.placeOrder({
+      const rollbackResult = await tradexyz!.placeOrder({
         coin: asset.tradexyz!,
         isBuy: rollbackIsBuy,
         price: rollbackPrice,
@@ -624,8 +658,8 @@ function computeClosePnl(
 async function executeExit(
   pos: Position,
   trigger: ExitTrigger,
-  asterdex: AsterdexClient,
-  tradexyz: TradeXyzClient,
+  asterdex: AsterdexClient | null,
+  tradexyz: TradeXyzClient | null,
   positions: PositionManager,
   config: TradingConfig,
   snapshot?: MarketSnapshot,
@@ -653,15 +687,46 @@ async function executeExit(
   }
 
   // 实盘：反向平仓
-  const asterTotalSize = pos.legs.asterdex.fillSize
-  const tradeTotalSize = pos.legs.tradexyz.fillSize
-  if (!asterTotalSize || !tradeTotalSize) {
+  // M4: 查询平台实际持仓量，防止部分强平后 remainingSize 偏大导致无限重试
+  const localAsterSize = pos.legs.asterdex.fillSize
+  const localTradeSize = pos.legs.tradexyz.fillSize
+  if (!localAsterSize || !localTradeSize) {
     positions.markFailed(pos.id, "Missing fill size for close")
     return
   }
 
+  let asterTotalSize = localAsterSize
+  let tradeTotalSize = localTradeSize
+  try {
+    const [asterPositions, tradePositions] = await Promise.all([
+      asterdex!.getPositions(pos.legs.asterdex.symbol),
+      tradexyz!.getPositions(),
+    ])
+    const asterPos = asterPositions.find(p => p.symbol === pos.legs.asterdex.symbol)
+    const tradePos = tradePositions.find(p => p.coin === pos.legs.tradexyz.symbol)
+    if (asterPos) {
+      const actualSize = Math.abs(parseFloat(asterPos.positionAmt))
+      if (actualSize > 0 && actualSize < asterTotalSize) {
+        console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 实际持仓 ${actualSize} < 本地记录 ${asterTotalSize}，使用实际值\x1b[0m`)
+        asterTotalSize = actualSize
+      }
+    }
+    if (tradePos) {
+      const actualSize = Math.abs(parseFloat(tradePos.size))
+      if (actualSize > 0 && actualSize < tradeTotalSize) {
+        console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 实际持仓 ${actualSize} < 本地记录 ${tradeTotalSize}，使用实际值\x1b[0m`)
+        tradeTotalSize = actualSize
+      }
+    }
+  } catch (err) {
+    console.warn(`\x1b[33m[WARN] ${pos.asset} 平仓前持仓查询失败，使用本地记录:\x1b[0m`, err instanceof Error ? err.message : err)
+  }
+
   const asterCloseSide = pos.legs.asterdex.side === 1 ? "SELL" as const : "BUY" as const
   const tradeCloseIsBuy = pos.legs.tradexyz.side === -1 // 空头平仓 = 买回
+  const closePriceDp = getAsterPriceDp(pos.legs.asterdex.symbol)
+  const closeSizeDpAster = getAsterSizeDp(pos.legs.asterdex.symbol)
+  const closeSizeDpTrade = getTradeSzDecimals(pos.legs.tradexyz.symbol)
 
   const SLIPPAGE = 0.03
   let asterClosed = false
@@ -685,7 +750,7 @@ async function executeExit(
       const tradeRef = tradeCloseIsBuy ? snapshot.tradeVwap.vwapAsk : snapshot.tradeVwap.vwapBid
       tradeClosePrice = (tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE)).toFixed(2)
       const asterRef = asterCloseSide === "BUY" ? snapshot.asterVwap.vwapAsk : snapshot.asterVwap.vwapBid
-      asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(2)
+      asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(closePriceDp)
     } else {
       // 重试或无快照：获取最新 orderbook
       const [freshAsterBook, freshTradeBook] = await Promise.allSettled([
@@ -697,10 +762,10 @@ async function executeExit(
       if (asterBook && !asterClosed) {
         const freshVwap = orderBookToVwapPriceData(asterBook)
         const asterRef = asterCloseSide === "BUY" ? freshVwap.vwapAsk : freshVwap.vwapBid
-        asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(2)
+        asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(closePriceDp)
       } else {
         const fallback = pos.legs.asterdex.fillPrice ?? 0
-        asterClosePrice = (asterCloseSide === "BUY" ? fallback * (1 + SLIPPAGE) : fallback * (1 - SLIPPAGE)).toFixed(2)
+        asterClosePrice = (asterCloseSide === "BUY" ? fallback * (1 + SLIPPAGE) : fallback * (1 - SLIPPAGE)).toFixed(closePriceDp)
       }
       if (tradeBook && !tradeClosed) {
         const freshVwap = orderBookToVwapPriceData(tradeBook)
@@ -717,11 +782,11 @@ async function executeExit(
 
     if (!asterClosed) {
       promises.push(
-        asterdex.placeOrder({
+        asterdex!.placeOrder({
           symbol: pos.legs.asterdex.symbol,
           side: asterCloseSide,
           type: "LIMIT",
-          quantity: asterRemainingSize.toFixed(4),
+          quantity: asterRemainingSize.toFixed(closeSizeDpAster),
           price: asterClosePrice,
           timeInForce: "IOC",
           reduceOnly: true,
@@ -732,11 +797,11 @@ async function executeExit(
 
     if (!tradeClosed) {
       promises.push(
-        tradexyz.placeOrder({
+        tradexyz!.placeOrder({
           coin: pos.legs.tradexyz.symbol,
           isBuy: tradeCloseIsBuy,
           price: tradeClosePrice,
-          size: tradeRemainingSize.toFixed(4),
+          size: tradeRemainingSize.toFixed(closeSizeDpTrade),
           reduceOnly: true,
           orderType: "Ioc",
         }),
@@ -795,7 +860,7 @@ async function executeExit(
     )
 
     if (attempt < STRATEGY.maxRetries - 1) {
-      await Bun.sleep(STRATEGY.retryDelaysMs[attempt]!)
+      await Bun.sleep(STRATEGY.retryDelaysMs[Math.min(attempt, STRATEGY.retryDelaysMs.length - 1)]!)
     }
   }
 
@@ -815,8 +880,8 @@ async function executeExit(
 async function monitorPositions(
   snapshots: readonly MarketSnapshot[],
   positions: PositionManager,
-  asterdex: AsterdexClient,
-  tradexyz: TradeXyzClient,
+  asterdex: AsterdexClient | null,
+  tradexyz: TradeXyzClient | null,
   config: TradingConfig,
 ): Promise<void> {
   const activePositions = positions.getActive()
@@ -904,8 +969,8 @@ const RECONCILE_INTERVAL = 60 // 每 60 轮校验一次（约 5 分钟）
 
 async function reconcilePositions(
   positions: PositionManager,
-  asterdex: AsterdexClient,
-  tradexyz: TradeXyzClient,
+  asterdex: AsterdexClient | null,
+  tradexyz: TradeXyzClient | null,
   config: TradingConfig,
 ): Promise<void> {
   if (config.dryRun) return
@@ -913,8 +978,8 @@ async function reconcilePositions(
   const active = positions.getActive()
   try {
     const [asterPositions, tradePositions] = await Promise.all([
-      asterdex.getPositions(),
-      tradexyz.getPositions(),
+      asterdex!.getPositions(),
+      tradexyz!.getPositions(),
     ])
 
     // 构建平台持仓 symbol 集合
@@ -998,9 +1063,9 @@ async function runTrader(): Promise<void> {
     console.log("\x1b[31m⚠️  实盘模式！真实资金将被使用。\x1b[0m")
   }
 
-  // 初始化交易客户端（DRY_RUN 模式下不创建，不需要 API Key）
-  let asterdex: AsterdexClient = null as any
-  let tradexyz: TradeXyzClient = null as any
+  // 初始化交易客户端（DRY_RUN 模式下为 null，不需要 API Key）
+  let asterdex: AsterdexClient | null = null
+  let tradexyz: TradeXyzClient | null = null
 
   if (!config.dryRun) {
     asterdex = new AsterdexClient(config.asterdex.apiKey, config.asterdex.secretKey)
@@ -1015,13 +1080,13 @@ async function runTrader(): Promise<void> {
     console.log(`\x1b[90m设置杠杆 ${STRATEGY.leverage}x + ISOLATED 模式 (${eligible.map(a => a.name).join(",")})...\x1b[0m`)
     for (const asset of eligible) {
       try {
-        await asterdex.setLeverage(asset.asterdex!, STRATEGY.leverage)
-        await asterdex.setMarginType(asset.asterdex!, "ISOLATED")
+        await asterdex!.setLeverage(asset.asterdex!, STRATEGY.leverage)
+        await asterdex!.setMarginType(asset.asterdex!, "ISOLATED")
       } catch (err) {
         console.error(`\x1b[33m  Aster ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
       }
       try {
-        await tradexyz.setLeverage(asset.tradexyz!, STRATEGY.leverage, false)
+        await tradexyz!.setLeverage(asset.tradexyz!, STRATEGY.leverage, false)
       } catch (err) {
         console.error(`\x1b[33m  Trade ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
       }

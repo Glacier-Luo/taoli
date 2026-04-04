@@ -75,7 +75,6 @@ export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
   { name: "COPPER", category: "commodity", asterdex: "XCUUSDT",    tradexyz: "COPPER",    ostium: "HG" },
   { name: "CL",     category: "commodity", tier: 1, asterdex: "CLUSDT",     tradexyz: "CL",        ostium: "CL" },
   { name: "SPX",    category: "index",                             tradexyz: "SP500",     ostium: "SPX" },
-  { name: "QQQ",    category: "index",     asterdex: "QQQUSDT" },
 
   // === AsterDex + Trade.xyz 重合 ===
   { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "INTC" },
@@ -110,6 +109,55 @@ export const OSTIUM_API = "https://metadata-backend.ostium.io/PricePublish/lates
 // ============================================================
 // AsterDex API
 // ============================================================
+
+export interface AsterdexPrecision {
+  readonly tickSize: number    // 价格最小变动单位（如 0.01）
+  readonly stepSize: number    // 数量最小变动单位（如 0.0001）
+  readonly priceDp: number     // 价格小数位数
+  readonly sizeDp: number      // 数量小数位数
+}
+
+let _asterdexPrecisionCache: Map<string, AsterdexPrecision> | null = null
+let _asterdexPrecisionCacheTime = 0
+const PRECISION_CACHE_TTL_MS = 3_600_000 // 1 小时过期
+
+export async function fetchAsterdexPrecision(): Promise<Map<string, AsterdexPrecision>> {
+  if (_asterdexPrecisionCache && _asterdexPrecisionCache.size > 0
+    && Date.now() - _asterdexPrecisionCacheTime < PRECISION_CACHE_TTL_MS) {
+    return _asterdexPrecisionCache
+  }
+
+  const cache = new Map<string, AsterdexPrecision>()
+  try {
+    const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/exchangeInfo`)
+    if (res.ok) {
+      const data = await res.json() as {
+        symbols: Array<{
+          symbol: string
+          filters: Array<{ filterType: string; tickSize?: string; stepSize?: string }>
+        }>
+      }
+      for (const sym of data.symbols) {
+        const priceFilter = sym.filters.find(f => f.filterType === "PRICE_FILTER")
+        const lotFilter = sym.filters.find(f => f.filterType === "LOT_SIZE")
+        const tickSize = parseFloat(priceFilter?.tickSize ?? "0.01")
+        const stepSize = parseFloat(lotFilter?.stepSize ?? "0.0001")
+        cache.set(sym.symbol, {
+          tickSize,
+          stepSize,
+          priceDp: Math.max(0, -Math.floor(Math.log10(tickSize))),
+          sizeDp: Math.max(0, -Math.floor(Math.log10(stepSize))),
+        })
+      }
+    }
+  } catch { /* 获取失败不更新缓存 */ }
+
+  if (cache.size > 0) {
+    _asterdexPrecisionCache = cache
+    _asterdexPrecisionCacheTime = Date.now()
+  }
+  return _asterdexPrecisionCache ?? cache
+}
 
 export async function fetchAsterdexBookTickers(symbols: string[]): Promise<Map<string, PriceData>> {
   const results = new Map<string, PriceData>()
@@ -249,6 +297,7 @@ export async function fetchAsterdexOpenInterest(symbol: string): Promise<number>
 export interface TradeXyzAssetData {
   price: PriceData
   funding: FundingData
+  szDecimals: number  // 数量精度（小数位数）
 }
 
 export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData>> {
@@ -263,7 +312,7 @@ export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData
     if (!res.ok) return results
 
     const [meta, assetCtxs] = await res.json() as [
-      { universe: Array<{ name: string }> },
+      { universe: Array<{ name: string; szDecimals: number }> },
       Array<{
         markPx: string
         midPx: string | null
@@ -274,13 +323,13 @@ export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData
     ]
 
     for (let i = 0; i < meta.universe.length; i++) {
-      const name = meta.universe[i]!.name
+      const asset = meta.universe[i]!
       const ctx = assetCtxs[i]
       if (!ctx) continue
       const mid = ctx.midPx ? parseFloat(ctx.midPx) : parseFloat(ctx.markPx)
 
       if (!isNaN(mid) && mid > 0) {
-        results.set(name, {
+        results.set(asset.name, {
           price: { bid: mid, ask: mid, mid, timestamp: Date.now() },
           funding: {
             fundingRate: parseFloat(ctx.funding),
@@ -288,6 +337,7 @@ export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData
             oraclePrice: parseFloat(ctx.oraclePx),
             openInterest: parseFloat(ctx.openInterest),
           },
+          szDecimals: asset.szDecimals,
         })
       }
     }
