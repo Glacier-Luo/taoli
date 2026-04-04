@@ -6,13 +6,20 @@ import { STRATEGY } from "./config"
 let pm: PositionManager
 let tmpPath: string
 
+function cleanupDb(path: string) {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try { unlinkSync(path + suffix) } catch {}
+  }
+}
+
 beforeEach(() => {
-  tmpPath = `/tmp/test-positions-${Date.now()}-${Math.random().toString(36).slice(2)}.json`
+  tmpPath = `/tmp/test-positions-${Date.now()}-${Math.random().toString(36).slice(2)}.db`
   pm = new PositionManager(tmpPath)
 })
 
 afterEach(() => {
-  try { unlinkSync(tmpPath) } catch {}
+  try { pm.close() } catch {}
+  cleanupDb(tmpPath)
 })
 
 const defaultParams = {
@@ -55,11 +62,12 @@ describe("createPosition", () => {
     expect(pos.legs.tradexyz.side).toBe(1)
   })
 
-  test("持久化到文件", () => {
+  test("持久化到数据库", () => {
     pm.createPosition(defaultParams)
     const pm2 = new PositionManager(tmpPath)
     expect(pm2.getAll().length).toBe(1)
     expect(pm2.getAll()[0]!.asset).toBe("CL")
+    pm2.close()
   })
 
   test("多个仓位累加", () => {
@@ -156,12 +164,12 @@ describe("checkExitConditions", () => {
   function makeActivePos(overrides?: Partial<Position>): Position {
     const pos = pm.createPosition(defaultParams)
     pm.activatePosition(pos.id)
+    const current = pm.getById(pos.id)!
     if (overrides) {
-      // 用反射方式修改内部字段用于测试
-      const current = pm.getById(pos.id)!
+      // checkExitConditions 使用传入的 pos 对象，直接修改即可
       Object.assign(current, overrides)
     }
-    return pm.getById(pos.id)!
+    return current
   }
 
   test("converge — spreadPct < 0.02 → 'converge'", () => {
@@ -206,8 +214,9 @@ describe("checkExitConditions", () => {
   })
 
   test("timeout 边界 — 恰好 7 天 → null（不是 strictly greater）", () => {
+    // +100ms buffer 补偿 Date.now() 在 makeActivePos 和 checkExitConditions 之间的漂移
     const pos = makeActivePos({
-      openStartTimestamp: Date.now() - STRATEGY.exitTimeoutDays * 24 * 3_600_000,
+      openStartTimestamp: Date.now() - STRATEGY.exitTimeoutDays * 24 * 3_600_000 + 100,
     })
     const result = pm.checkExitConditions(pos, 0.5, 1.0, { asterdex: 0, tradexyz: 0 })
     expect(result).toBeNull()
@@ -281,23 +290,28 @@ describe("addFrSnapshot", () => {
 // ============================================================
 
 describe("持久化", () => {
-  test("新 PositionManager 加载已有文件", () => {
+  test("新 PositionManager 加载已有数据库", () => {
     pm.createPosition(defaultParams)
     const pm2 = new PositionManager(tmpPath)
     expect(pm2.getAll().length).toBe(1)
+    pm2.close()
   })
 
   test("文件不存在 → 空启动", () => {
-    const pm2 = new PositionManager("/tmp/nonexistent-" + Date.now() + ".json")
+    const dbPath = "/tmp/nonexistent-" + Date.now() + ".db"
+    const pm2 = new PositionManager(dbPath)
     expect(pm2.getAll().length).toBe(0)
+    pm2.close()
+    cleanupDb(dbPath)
   })
 
-  test("损坏的 JSON 文件 → 空启动不 crash", () => {
-    const corruptPath = `/tmp/test-corrupt-${Date.now()}.json`
-    require("node:fs").writeFileSync(corruptPath, "{{not valid json!!")
+  test("损坏的数据库文件 → 重建空启动不 crash", () => {
+    const corruptPath = `/tmp/test-corrupt-${Date.now()}.db`
+    require("node:fs").writeFileSync(corruptPath, "{{not valid sqlite!!")
     const pm2 = new PositionManager(corruptPath)
     expect(pm2.getAll().length).toBe(0)
-    try { require("node:fs").unlinkSync(corruptPath) } catch {}
+    pm2.close()
+    cleanupDb(corruptPath)
   })
 })
 
@@ -330,11 +344,12 @@ describe("updateLegFill", () => {
     expect(pm.getAll().length).toBe(1)
   })
 
-  test("持久化到文件", () => {
+  test("持久化到数据库", () => {
     const pos = pm.createPosition(defaultParams)
     pm.updateLegFill(pos.id, "asterdex", { orderId: 7, price: 50, size: 3 })
     const pm2 = new PositionManager(tmpPath)
     expect(pm2.getById(pos.id)!.legs.asterdex.fillPrice).toBe(50)
+    pm2.close()
   })
 })
 
@@ -408,5 +423,65 @@ describe("addMonitoringEvent", () => {
     pm.addMonitoringEvent(pos.id, { type: "a", detail: "first" })
     pm.addMonitoringEvent(pos.id, { type: "b", detail: "second" })
     expect(pm.getById(pos.id)!.monitoringEvents.length).toBe(2)
+  })
+})
+
+// ============================================================
+// logOrderExecution
+// ============================================================
+
+describe("logOrderExecution", () => {
+  test("记录订单执行并查询", () => {
+    const pos = pm.createPosition(defaultParams)
+    pm.logOrderExecution({
+      positionId: pos.id,
+      platform: "asterdex",
+      action: "open",
+      attempt: 1,
+      reqSide: "BUY",
+      reqPrice: 100,
+      reqSize: 1.5,
+      respOrderId: 12345,
+      respStatus: "FILLED",
+      respFillPrice: 100.01,
+      respFillSize: 1.5,
+      slippagePct: 0.01,
+    })
+    const execs = pm.getOrderExecutions(pos.id)
+    expect(execs.length).toBe(1)
+    expect(execs[0]!.platform).toBe("asterdex")
+    expect(execs[0]!.respFillPrice).toBe(100.01)
+    expect(execs[0]!.slippagePct).toBe(0.01)
+  })
+
+  test("多次记录按时间排序", () => {
+    const pos = pm.createPosition(defaultParams)
+    pm.logOrderExecution({ positionId: pos.id, platform: "asterdex", action: "open", attempt: 1, timestamp: 1000 })
+    pm.logOrderExecution({ positionId: pos.id, platform: "tradexyz", action: "open", attempt: 1, timestamp: 2000 })
+    pm.logOrderExecution({ positionId: pos.id, platform: "asterdex", action: "close", attempt: 1, timestamp: 3000 })
+    const execs = pm.getOrderExecutions(pos.id)
+    expect(execs.length).toBe(3)
+    expect(execs[0]!.action).toBe("open")
+    expect(execs[2]!.action).toBe("close")
+  })
+})
+
+// ============================================================
+// transaction
+// ============================================================
+
+describe("transaction", () => {
+  test("批量操作在单个事务中完成", () => {
+    const pos = pm.createPosition(defaultParams)
+    pm.activatePosition(pos.id)
+    pm.transaction(() => {
+      pm.addFrSnapshot(pos.id, { timestamp: Date.now(), dailyFr: 0.5 })
+      pm.updateLegPnl(pos.id, "asterdex", -0.3)
+      pm.updateLegPnl(pos.id, "tradexyz", 0.2)
+    })
+    const updated = pm.getById(pos.id)!
+    expect(updated.frHistory.length).toBe(1)
+    expect(updated.legs.asterdex.unrealizedPnl).toBe(-0.3)
+    expect(updated.legs.tradexyz.unrealizedPnl).toBe(0.2)
   })
 })

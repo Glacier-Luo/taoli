@@ -27,9 +27,10 @@ bun run lint       # 类型检查
 - `config.ts` — 交易配置加载（.env）+ 策略常量（仓位、手续费、阈值）
 - `asterdex-client.ts` — AsterDEX 交易客户端（HMAC-SHA256 签名、下单、持仓查询）
 - `tradexyz-client.ts` — Trade.xyz 交易客户端（封装 @nktkas/hyperliquid SDK）
-- `position-manager.ts` — 仓位状态机 + positions.json 持久化
+- `position-manager.ts` — 仓位状态机 + SQLite 持久化（`bun:sqlite`，WAL 模式）
 - `trader.ts` — 套利交易器主循环：信号检测 → 开仓 → 监控 → 平仓
 - `logger.ts` — 统一日志服务：同时输出终端（带颜色）和文件（纯文本，按日轮转到 `logs/`）
+- `taoli.db` / `taoli-dry.db` — SQLite 数据库（仓位、腿、FR 快照、监控事件、订单执行记录）
 - `data/` — Parquet 数据文件，按日期组织（`data/YYYY-MM-DD/*.parquet`）
 - `logs/` — 日志文件，按日期轮转（`logs/trader-YYYY-MM-DD.log`、`logs/recorder-YYYY-MM-DD.log`）
 

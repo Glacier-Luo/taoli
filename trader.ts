@@ -959,10 +959,7 @@ async function monitorPositions(
         snap.tradeFunding.fundingIntervalHours,
       )
 
-      // 记录 FR 快照
-      positions.addFrSnapshot(pos.id, { timestamp: Date.now(), dailyFr: currentDailyFr })
-
-      // 更新单腿浮亏（用 VWAP 价格估算，模拟实际平仓价）
+      // 记录 FR 快照 + 更新浮亏（事务批量写入，减少 fsync 次数）
       let asterPnl = 0
       let tradePnl = 0
 
@@ -976,8 +973,11 @@ async function monitorPositions(
         tradePnl = STRATEGY.notional * (tradeExitPrice / tradeEntry - 1) * pos.legs.tradexyz.side
       }
 
-      positions.updateLegPnl(pos.id, "asterdex", asterPnl)
-      positions.updateLegPnl(pos.id, "tradexyz", tradePnl)
+      positions.transaction(() => {
+        positions.addFrSnapshot(pos.id, { timestamp: Date.now(), dailyFr: currentDailyFr })
+        positions.updateLegPnl(pos.id, "asterdex", asterPnl)
+        positions.updateLegPnl(pos.id, "tradexyz", tradePnl)
+      })
 
       // 检查出场条件（M4: 重新获取 pos，确保包含最新 FR 快照）
       const freshPos = positions.getById(pos.id) ?? pos
@@ -996,7 +996,7 @@ async function monitorPositions(
     }
   }
 
-  positions.save() // 统一 save FR 快照和 PnL 更新
+  // FR 快照和 PnL 已在 transaction() 中即时持久化，无需额外 save
 }
 
 // ============================================================
@@ -1081,7 +1081,7 @@ async function runTrader(): Promise<void> {
     )
   }
 
-  const positions = new PositionManager(config.dryRun ? "./positions-dry.json" : "./positions.json")
+  const positions = new PositionManager(config.dryRun ? "./taoli-dry.db" : "./taoli.db")
 
   console.log("\x1b[36m")
   console.log("╔══════════════════════════════════════════════════════════════╗")
@@ -1225,9 +1225,9 @@ async function runTrader(): Promise<void> {
     }
   }
 
-  // 循环结束，保存并退出
-  positions.save()
+  // 循环结束，关闭数据库
   const activeCount = positions.getActive().length
+  positions.close()
   console.log(`\x1b[33m[SHUTDOWN]\x1b[0m 完成。活跃仓位 ${activeCount} 个（已保留，下次启动继续监控）。`)
 }
 
