@@ -4,6 +4,7 @@
 
 import {
   type AssetMapping,
+  type OrderBookData,
   type VwapPriceData,
   type FundingData,
   TRACKED_ASSETS,
@@ -142,7 +143,7 @@ async function fetchMarketSnapshots(): Promise<MarketSnapshot[]> {
     ? allResults[1]!.value as Awaited<ReturnType<typeof fetchOstiumPricesRaw>>
     : new Map()
 
-  const asterResults: { asset: AssetMapping; book: any; funding: any; oi: any }[] = []
+  const asterResults: { asset: AssetMapping; book: OrderBookData | null; funding: FundingData | null; oi: number }[] = []
   for (let i = 2; i < allResults.length; i++) {
     const r = allResults[i]!
     if (r.status === "fulfilled") {
@@ -447,18 +448,39 @@ async function executeEntry(
   const tradeOk = tradeResult.status === "fulfilled" && tradeResult.value.status === "filled"
 
   if (asterOk && tradeOk) {
-    // 双成功
+    // 双成功 — 校验关键成交字段，防止 NaN 污染仓位记录
     const asterFill = asterResult.value
     const tradeFill = tradeResult.value
+    const asterFillPrice = parseFloat(asterFill.avgPrice)
+    const asterFillSize = parseFloat(asterFill.executedQty)
+    const tradeFillPrice = parseFloat(tradeFill.avgPrice ?? "")
+    const tradeFillSize = parseFloat(tradeFill.filledSize ?? "")
+
+    const asterDataOk = Number.isFinite(asterFillPrice) && asterFillPrice > 0
+      && Number.isFinite(asterFillSize) && asterFillSize > 0
+    const tradeDataOk = tradeFill.oid != null
+      && Number.isFinite(tradeFillPrice) && tradeFillPrice > 0
+      && Number.isFinite(tradeFillSize) && tradeFillSize > 0
+
+    if (!asterDataOk || !tradeDataOk) {
+      console.error(
+        `\x1b[31m[CRITICAL] ${asset.name} 双腿已在交易所成交但数据解析异常，存在孤儿仓位需手动平仓！\x1b[0m` +
+        ` Aster(price=${asterFill.avgPrice}, qty=${asterFill.executedQty})` +
+        ` Trade(oid=${tradeFill.oid}, price=${tradeFill.avgPrice}, size=${tradeFill.filledSize})`,
+      )
+      positions.markFailed(pos.id, `Fill data invalid (orphan positions on exchange!): asterDataOk=${asterDataOk}, tradeDataOk=${tradeDataOk}`)
+      return
+    }
+
     positions.updateLegFill(pos.id, "asterdex", {
       orderId: asterFill.orderId,
-      price: parseFloat(asterFill.avgPrice),
-      size: parseFloat(asterFill.executedQty),
+      price: asterFillPrice,
+      size: asterFillSize,
     })
     positions.updateLegFill(pos.id, "tradexyz", {
-      orderId: tradeFill.oid!,
-      price: parseFloat(tradeFill.avgPrice!),
-      size: parseFloat(tradeFill.filledSize!),
+      orderId: tradeFill.oid,
+      price: tradeFillPrice,
+      size: tradeFillSize,
     })
     positions.activatePosition(pos.id)
     console.log(`\x1b[32m  ✓ 双腿成交\x1b[0m Aster @ $${asterFill.avgPrice} | Trade @ $${tradeFill.avgPrice}`)
@@ -924,7 +946,7 @@ async function reconcilePositions(
 
 async function runTrader(): Promise<void> {
   const config = loadConfig()
-  const positions = new PositionManager()
+  const positions = new PositionManager(config.dryRun ? "./positions-dry.json" : "./positions.json")
 
   console.log("\x1b[36m")
   console.log("╔══════════════════════════════════════════════════════════════╗")
@@ -942,10 +964,15 @@ async function runTrader(): Promise<void> {
     console.log("\x1b[31m⚠️  实盘模式！真实资金将被使用。\x1b[0m")
   }
 
-  // 初始化交易客户端
-  const asterdex = new AsterdexClient(config.asterdex.apiKey, config.asterdex.secretKey)
-  const tradexyz = new TradeXyzClient(config.tradexyz.privateKey)
-  await tradexyz.initialize()
+  // 初始化交易客户端（DRY_RUN 模式下不创建，不需要 API Key）
+  let asterdex: AsterdexClient = null as any
+  let tradexyz: TradeXyzClient = null as any
+
+  if (!config.dryRun) {
+    asterdex = new AsterdexClient(config.asterdex.apiKey, config.asterdex.secretKey)
+    tradexyz = new TradeXyzClient(config.tradexyz.privateKey)
+    await tradexyz.initialize()
+  }
 
   // C3: 设置杠杆和保证金模式（防止平台默认高杠杆导致爆仓距离过近）
   if (!config.dryRun) {

@@ -57,21 +57,25 @@ export interface TradingConfig {
 // ============================================================
 
 export function loadConfig(): TradingConfig {
-  const asterdexApiKey = Bun.env.ASTERDEX_API_KEY
-  const asterdexSecretKey = Bun.env.ASTERDEX_SECRET_KEY
-  const tradexyzPrivateKey = Bun.env.TRADEXYZ_PRIVATE_KEY
-
-  if (!asterdexApiKey) throw new Error("ASTERDEX_API_KEY not configured in .env")
-  if (!asterdexSecretKey) throw new Error("ASTERDEX_SECRET_KEY not configured in .env")
-  if (!tradexyzPrivateKey) throw new Error("TRADEXYZ_PRIVATE_KEY not configured in .env")
-  if (!tradexyzPrivateKey.startsWith("0x")) throw new Error("TRADEXYZ_PRIVATE_KEY must start with 0x")
-
   const dryRun = Bun.env.DRY_RUN !== "false" // 默认 true（安全第一）
   const entryMode = Bun.env.ENTRY_MODE === "spread_only" ? "spread_only" as const : "net_3d" as const
 
+  // DRY_RUN 模式下不需要 API Key（交易客户端不会被创建）
+  if (!dryRun) {
+    if (!Bun.env.ASTERDEX_API_KEY) throw new Error("ASTERDEX_API_KEY not configured in .env")
+    if (!Bun.env.ASTERDEX_SECRET_KEY) throw new Error("ASTERDEX_SECRET_KEY not configured in .env")
+    if (!Bun.env.TRADEXYZ_PRIVATE_KEY) throw new Error("TRADEXYZ_PRIVATE_KEY not configured in .env")
+    if (!Bun.env.TRADEXYZ_PRIVATE_KEY.startsWith("0x")) throw new Error("TRADEXYZ_PRIVATE_KEY must start with 0x")
+  }
+
   return {
-    asterdex: { apiKey: asterdexApiKey, secretKey: asterdexSecretKey },
-    tradexyz: { privateKey: tradexyzPrivateKey as `0x${string}` },
+    asterdex: {
+      apiKey: Bun.env.ASTERDEX_API_KEY ?? "",
+      secretKey: Bun.env.ASTERDEX_SECRET_KEY ?? "",
+    },
+    tradexyz: {
+      privateKey: (Bun.env.TRADEXYZ_PRIVATE_KEY ?? "0x") as `0x${string}`,
+    },
     dryRun,
     entryMode,
   }

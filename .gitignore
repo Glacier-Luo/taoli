@@ -18,6 +18,9 @@ logs
 _.log
 report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
+# position state files
+positions*.json
+
 # dotenv environment variable files
 .env
 .env.development.local
