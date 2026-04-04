@@ -10,7 +10,8 @@ export interface AssetMapping {
   category: "stock" | "commodity" | "index" | "forex" | "crypto"
   tier?: 1 | 2 | 3  // 套利优先级
   asterdex?: string
-  tradexyz?: string
+  tradexyz?: string       // l2Book / 下单用的 coin（如 "xyz:AAPL"）
+  tradexyzCoin?: string   // Hyperliquid universe 返回的 name（如 "AAPL"、"GOOGL"、"PLATINUM"）
   ostium?: string
 }
 
@@ -60,40 +61,40 @@ export type Platform = "asterdex" | "tradexyz" | "ostium"
 
 export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
   // === 三方重合: AsterDex + Trade.xyz + Ostium ===
-  { name: "AAPL",   category: "stock",     asterdex: "AAPLUSDT",   tradexyz: "xyz:AAPL",      ostium: "AAPL" },
-  { name: "AMZN",   category: "stock",     asterdex: "AMZNUSDT",   tradexyz: "xyz:AMZN",      ostium: "AMZN" },
-  { name: "GOOG",   category: "stock",     tier: 2, asterdex: "GOOGLUSDT",  tradexyz: "xyz:GOOGL",     ostium: "GOOG" },
-  { name: "MSFT",   category: "stock",     asterdex: "MSFTUSDT",   tradexyz: "xyz:MSFT",      ostium: "MSFT" },
-  { name: "MSTR",   category: "stock",     tier: 3, asterdex: "MSTRUSDT",   tradexyz: "xyz:MSTR",      ostium: "MSTR" },
-  { name: "TSLA",   category: "stock",     asterdex: "TSLAUSDT",   tradexyz: "xyz:TSLA",      ostium: "TSLA" },
-  { name: "NVDA",   category: "stock",     tier: 3, asterdex: "NVDAUSDT",   tradexyz: "xyz:NVDA",      ostium: "NVDA" },
-  { name: "HOOD",   category: "stock",     tier: 3, asterdex: "HOODUSDT",   tradexyz: "xyz:HOOD",      ostium: "HOOD" },
-  { name: "GOLD",   category: "commodity", asterdex: "XAUUSDT",    tradexyz: "xyz:GOLD",      ostium: "XAU" },
-  { name: "SILVER", category: "commodity", tier: 3, asterdex: "XAGUSDT",    tradexyz: "xyz:SILVER",    ostium: "XAG" },
-  { name: "PLAT",   category: "commodity", tier: 3, asterdex: "XPTUSDT",    tradexyz: "xyz:PLATINUM",  ostium: "XPT" },
-  { name: "PALL",   category: "commodity", tier: 2, asterdex: "XPDUSDT",    tradexyz: "xyz:PALLADIUM", ostium: "XPD" },
-  { name: "COPPER", category: "commodity", asterdex: "XCUUSDT",    tradexyz: "xyz:COPPER",    ostium: "HG" },
-  { name: "CL",     category: "commodity", tier: 1, asterdex: "CLUSDT",     tradexyz: "xyz:CL",        ostium: "CL" },
-  { name: "SPX",    category: "index",                             tradexyz: "xyz:SP500",     ostium: "SPX" },
+  { name: "AAPL",   category: "stock",     asterdex: "AAPLUSDT",   tradexyz: "xyz:AAPL",      tradexyzCoin: "AAPL",      ostium: "AAPL" },
+  { name: "AMZN",   category: "stock",     asterdex: "AMZNUSDT",   tradexyz: "xyz:AMZN",      tradexyzCoin: "AMZN",      ostium: "AMZN" },
+  { name: "GOOG",   category: "stock",     tier: 2, asterdex: "GOOGLUSDT",  tradexyz: "xyz:GOOGL",     tradexyzCoin: "GOOGL",     ostium: "GOOG" },
+  { name: "MSFT",   category: "stock",     asterdex: "MSFTUSDT",   tradexyz: "xyz:MSFT",      tradexyzCoin: "MSFT",      ostium: "MSFT" },
+  { name: "MSTR",   category: "stock",     tier: 3, asterdex: "MSTRUSDT",   tradexyz: "xyz:MSTR",      tradexyzCoin: "MSTR",      ostium: "MSTR" },
+  { name: "TSLA",   category: "stock",     asterdex: "TSLAUSDT",   tradexyz: "xyz:TSLA",      tradexyzCoin: "TSLA",      ostium: "TSLA" },
+  { name: "NVDA",   category: "stock",     tier: 3, asterdex: "NVDAUSDT",   tradexyz: "xyz:NVDA",      tradexyzCoin: "NVDA",      ostium: "NVDA" },
+  { name: "HOOD",   category: "stock",     tier: 3, asterdex: "HOODUSDT",   tradexyz: "xyz:HOOD",      tradexyzCoin: "HOOD",      ostium: "HOOD" },
+  { name: "GOLD",   category: "commodity", asterdex: "XAUUSDT",    tradexyz: "xyz:GOLD",      tradexyzCoin: "GOLD",      ostium: "XAU" },
+  { name: "SILVER", category: "commodity", tier: 3, asterdex: "XAGUSDT",    tradexyz: "xyz:SILVER",    tradexyzCoin: "SILVER",    ostium: "XAG" },
+  { name: "PLAT",   category: "commodity", tier: 3, asterdex: "XPTUSDT",    tradexyz: "xyz:PLATINUM",  tradexyzCoin: "PLATINUM",  ostium: "XPT" },
+  { name: "PALL",   category: "commodity", tier: 2, asterdex: "XPDUSDT",    tradexyz: "xyz:PALLADIUM", tradexyzCoin: "PALLADIUM", ostium: "XPD" },
+  { name: "COPPER", category: "commodity", asterdex: "XCUUSDT",    tradexyz: "xyz:COPPER",    tradexyzCoin: "COPPER",    ostium: "HG" },
+  { name: "CL",     category: "commodity", tier: 1, asterdex: "CLUSDT",     tradexyz: "xyz:CL",        tradexyzCoin: "CL",        ostium: "CL" },
+  { name: "SPX",    category: "index",                             tradexyz: "xyz:SP500",     tradexyzCoin: "SP500",     ostium: "SPX" },
   { name: "QQQ",    category: "index",     asterdex: "QQQUSDT" },
 
   // === AsterDex + Trade.xyz 重合 ===
-  { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "xyz:INTC" },
-  { name: "EWY",    category: "index",     asterdex: "EWYUSDT",    tradexyz: "xyz:EWY" },
-  { name: "NATGAS", category: "commodity", tier: 2, asterdex: "NATGASUSDT", tradexyz: "xyz:NATGAS" },
+  { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "xyz:INTC",      tradexyzCoin: "INTC" },
+  { name: "EWY",    category: "index",     asterdex: "EWYUSDT",    tradexyz: "xyz:EWY",       tradexyzCoin: "EWY" },
+  { name: "NATGAS", category: "commodity", tier: 2, asterdex: "NATGASUSDT", tradexyz: "xyz:NATGAS",    tradexyzCoin: "NATGAS" },
 
   // === Trade.xyz + Ostium 重合 ===
-  { name: "AMD",    category: "stock",                             tradexyz: "xyz:AMD",       ostium: "AMD" },
-  { name: "BABA",   category: "stock",                             tradexyz: "xyz:BABA",      ostium: "BABA" },
-  { name: "COIN",   category: "stock",                             tradexyz: "xyz:COIN",      ostium: "COIN" },
-  { name: "COST",   category: "stock",                             tradexyz: "xyz:COST",      ostium: "COST" },
-  { name: "CRCL",   category: "stock",                             tradexyz: "xyz:CRCL",      ostium: "CRCL" },
-  { name: "META",   category: "stock",                             tradexyz: "xyz:META",      ostium: "META" },
-  { name: "NFLX",   category: "stock",                             tradexyz: "xyz:NFLX",      ostium: "NFLX" },
-  { name: "ORCL",   category: "stock",                             tradexyz: "xyz:ORCL",      ostium: "ORCL" },
-  { name: "PLTR",   category: "stock",                             tradexyz: "xyz:PLTR",      ostium: "PLTR" },
-  { name: "RIVN",   category: "stock",                             tradexyz: "xyz:RIVN",      ostium: "RIVN" },
-  { name: "BRENT",  category: "commodity",                         tradexyz: "xyz:BRENTOIL",  ostium: "BRENT" },
+  { name: "AMD",    category: "stock",                             tradexyz: "xyz:AMD",       tradexyzCoin: "AMD",       ostium: "AMD" },
+  { name: "BABA",   category: "stock",                             tradexyz: "xyz:BABA",      tradexyzCoin: "BABA",      ostium: "BABA" },
+  { name: "COIN",   category: "stock",                             tradexyz: "xyz:COIN",      tradexyzCoin: "COIN",      ostium: "COIN" },
+  { name: "COST",   category: "stock",                             tradexyz: "xyz:COST",      tradexyzCoin: "COST",      ostium: "COST" },
+  { name: "CRCL",   category: "stock",                             tradexyz: "xyz:CRCL",      tradexyzCoin: "CRCL",      ostium: "CRCL" },
+  { name: "META",   category: "stock",                             tradexyz: "xyz:META",      tradexyzCoin: "META",      ostium: "META" },
+  { name: "NFLX",   category: "stock",                             tradexyz: "xyz:NFLX",      tradexyzCoin: "NFLX",      ostium: "NFLX" },
+  { name: "ORCL",   category: "stock",                             tradexyz: "xyz:ORCL",      tradexyzCoin: "ORCL",      ostium: "ORCL" },
+  { name: "PLTR",   category: "stock",                             tradexyz: "xyz:PLTR",      tradexyzCoin: "PLTR",      ostium: "PLTR" },
+  { name: "RIVN",   category: "stock",                             tradexyz: "xyz:RIVN",      tradexyzCoin: "RIVN",      ostium: "RIVN" },
+  { name: "BRENT",  category: "commodity",                         tradexyz: "xyz:BRENTOIL",  tradexyzCoin: "BRENTOIL",  ostium: "BRENT" },
 ] as const
 
 // 一二三级套利资产
@@ -144,20 +145,22 @@ export async function fetchAsterdexBookTickers(symbols: string[]): Promise<Map<s
 }
 
 export async function fetchAsterdexDepth(symbol: string, limit: number = 20): Promise<OrderBookData | null> {
-  const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/depth?symbol=${symbol}&limit=${limit}`)
-  if (!res.ok) return null
+  try {
+    const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/depth?symbol=${symbol}&limit=${limit}`)
+    if (!res.ok) return null
 
-  const data = await res.json() as {
-    bids: [string, string][]
-    asks: [string, string][]
-    E: number
-  }
+    const data = await res.json() as {
+      bids: [string, string][]
+      asks: [string, string][]
+      E: number
+    }
 
-  return {
-    bids: data.bids.map(([px, qty]) => ({ price: parseFloat(px), quantity: parseFloat(qty) })),
-    asks: data.asks.map(([px, qty]) => ({ price: parseFloat(px), quantity: parseFloat(qty) })),
-    timestamp: data.E ?? Date.now(),
-  }
+    return {
+      bids: data.bids.map(([px, qty]) => ({ price: parseFloat(px), quantity: parseFloat(qty) })),
+      asks: data.asks.map(([px, qty]) => ({ price: parseFloat(px), quantity: parseFloat(qty) })),
+      timestamp: data.E ?? Date.now(),
+    }
+  } catch { return null }
 }
 
 /**
@@ -206,34 +209,38 @@ export function clearAsterdexFundingIntervalCache(): void {
 }
 
 export async function fetchAsterdexFunding(symbol: string): Promise<FundingData | null> {
-  const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/premiumIndex?symbol=${symbol}`)
-  if (!res.ok) return null
+  try {
+    const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/premiumIndex?symbol=${symbol}`)
+    if (!res.ok) return null
 
-  const data = await res.json() as {
-    symbol: string
-    lastFundingRate: string
-    markPrice: string
-    indexPrice: string
-    interestRate: string
-  }
+    const data = await res.json() as {
+      symbol: string
+      lastFundingRate: string
+      markPrice: string
+      indexPrice: string
+      interestRate: string
+    }
 
-  // 获取该资产的结算周期，默认 8h（保守，不高估 FR 收入）
-  const intervals = await fetchAsterdexFundingIntervals()
-  const intervalHours = intervals.get(symbol) ?? 8
+    // 获取该资产的结算周期，默认 8h（保守，不高估 FR 收入）
+    const intervals = await fetchAsterdexFundingIntervals()
+    const intervalHours = intervals.get(symbol) ?? 8
 
-  return {
-    fundingRate: parseFloat(data.lastFundingRate),
-    fundingIntervalHours: intervalHours,
-    oraclePrice: parseFloat(data.indexPrice),
-    openInterest: 0, // premiumIndex 不含 OI，另取
-  }
+    return {
+      fundingRate: parseFloat(data.lastFundingRate),
+      fundingIntervalHours: intervalHours,
+      oraclePrice: parseFloat(data.indexPrice),
+      openInterest: 0, // premiumIndex 不含 OI，另取
+    }
+  } catch { return null }
 }
 
 export async function fetchAsterdexOpenInterest(symbol: string): Promise<number> {
-  const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/openInterest?symbol=${symbol}`)
-  if (!res.ok) return 0
-  const data = await res.json() as { openInterest: string }
-  return parseFloat(data.openInterest)
+  try {
+    const res = await fetch(`${ASTERDEX_BASE}/fapi/v1/openInterest?symbol=${symbol}`)
+    if (!res.ok) return 0
+    const data = await res.json() as { openInterest: string }
+    return parseFloat(data.openInterest)
+  } catch { return 0 }
 }
 
 // ============================================================
@@ -247,71 +254,73 @@ export interface TradeXyzAssetData {
 
 export async function fetchTradeXyzMeta(): Promise<Map<string, TradeXyzAssetData>> {
   const results = new Map<string, TradeXyzAssetData>()
+  try {
+    const res = await fetch(HYPERLIQUID_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "metaAndAssetCtxs", dex: "xyz" }),
+    })
 
-  const res = await fetch(HYPERLIQUID_API, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "metaAndAssetCtxs", dex: "xyz" }),
-  })
+    if (!res.ok) return results
 
-  if (!res.ok) return results
+    const [meta, assetCtxs] = await res.json() as [
+      { universe: Array<{ name: string }> },
+      Array<{
+        markPx: string
+        midPx: string | null
+        oraclePx: string
+        funding: string
+        openInterest: string
+      }>
+    ]
 
-  const [meta, assetCtxs] = await res.json() as [
-    { universe: Array<{ name: string }> },
-    Array<{
-      markPx: string
-      midPx: string | null
-      oraclePx: string
-      funding: string
-      openInterest: string
-    }>
-  ]
+    for (let i = 0; i < meta.universe.length; i++) {
+      const name = meta.universe[i]!.name
+      const ctx = assetCtxs[i]
+      if (!ctx) continue
+      const mid = ctx.midPx ? parseFloat(ctx.midPx) : parseFloat(ctx.markPx)
 
-  for (let i = 0; i < meta.universe.length; i++) {
-    const name = meta.universe[i]!.name
-    const ctx = assetCtxs[i]
-    if (!ctx) continue
-    const mid = ctx.midPx ? parseFloat(ctx.midPx) : parseFloat(ctx.markPx)
-
-    if (!isNaN(mid) && mid > 0) {
-      results.set(name, {
-        price: { bid: mid, ask: mid, mid, timestamp: Date.now() },
-        funding: {
-          fundingRate: parseFloat(ctx.funding),
-          fundingIntervalHours: 1, // Trade.xyz (Hyperliquid) 统一 1h 结算
-          oraclePrice: parseFloat(ctx.oraclePx),
-          openInterest: parseFloat(ctx.openInterest),
-        },
-      })
+      if (!isNaN(mid) && mid > 0) {
+        results.set(name, {
+          price: { bid: mid, ask: mid, mid, timestamp: Date.now() },
+          funding: {
+            fundingRate: parseFloat(ctx.funding),
+            fundingIntervalHours: 1, // Trade.xyz (Hyperliquid) 统一 1h 结算
+            oraclePrice: parseFloat(ctx.oraclePx),
+            openInterest: parseFloat(ctx.openInterest),
+          },
+        })
+      }
     }
-  }
-
+  } catch { /* JSON 解析失败等 — 返回空 Map */ }
   return results
 }
 
 export async function fetchTradeXyzL2Book(coin: string): Promise<OrderBookData | null> {
-  const res = await fetch(HYPERLIQUID_API, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "l2Book", coin }),
-  })
+  try {
+    const res = await fetch(HYPERLIQUID_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "l2Book", coin }),
+    })
 
-  if (!res.ok) return null
+    if (!res.ok) return null
 
-  const data = await res.json() as {
-    levels: Array<Array<{ px: string; sz: string; n: number }>>
-  }
+    const data = await res.json() as {
+      levels: Array<Array<{ px: string; sz: string; n: number }>>
+    }
 
-  const rawBids = data.levels[0] ?? []
-  const rawAsks = data.levels[1] ?? []
+    const rawBids = data.levels[0] ?? []
+    const rawAsks = data.levels[1] ?? []
 
-  if (!rawBids.length || !rawAsks.length) return null
+    if (!rawBids.length || !rawAsks.length) return null
 
-  return {
-    bids: rawBids.map((l) => ({ price: parseFloat(l.px), quantity: parseFloat(l.sz) })),
-    asks: rawAsks.map((l) => ({ price: parseFloat(l.px), quantity: parseFloat(l.sz) })),
-    timestamp: Date.now(),
-  }
+    return {
+      bids: rawBids.map((l) => ({ price: parseFloat(l.px), quantity: parseFloat(l.sz) })),
+      asks: rawAsks.map((l) => ({ price: parseFloat(l.px), quantity: parseFloat(l.sz) })),
+      timestamp: Date.now(),
+    }
+  } catch { return null }
 }
 
 export function orderBookToPriceData(book: OrderBookData): PriceData {
@@ -350,30 +359,30 @@ export async function fetchOstiumPrices(): Promise<Map<string, PriceData>> {
 /** 返回所有 Ostium 价格（包含市场关闭状态） */
 export async function fetchOstiumPricesRaw(): Promise<Map<string, OstiumPriceEntry>> {
   const results = new Map<string, OstiumPriceEntry>()
+  try {
+    const res = await fetch(OSTIUM_API)
+    if (!res.ok) return results
 
-  const res = await fetch(OSTIUM_API)
-  if (!res.ok) return results
+    const data = await res.json() as Array<{
+      from: string
+      to: string
+      bid: number
+      mid: number
+      ask: number
+      isMarketOpen: boolean
+      timestampSeconds: number
+    }>
 
-  const data = await res.json() as Array<{
-    from: string
-    to: string
-    bid: number
-    mid: number
-    ask: number
-    isMarketOpen: boolean
-    timestampSeconds: number
-  }>
-
-  for (const item of data) {
-    results.set(item.from, {
-      bid: item.bid,
-      ask: item.ask,
-      mid: item.mid,
-      timestamp: item.timestampSeconds * 1000,
-      isMarketOpen: item.isMarketOpen,
-    })
-  }
-
+    for (const item of data) {
+      results.set(item.from, {
+        bid: item.bid,
+        ask: item.ask,
+        mid: item.mid,
+        timestamp: item.timestampSeconds * 1000,
+        isMarketOpen: item.isMarketOpen,
+      })
+    }
+  } catch { /* JSON 解析失败等 — 返回空 Map */ }
   return results
 }
 

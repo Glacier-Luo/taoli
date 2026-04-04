@@ -173,7 +173,7 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
     const tradeVwap = tradeBookMap.get(asset.name)
     if (!tradeVwap) continue
 
-    const tradeFundingData = tradeMeta.get(asset.tradexyz!)
+    const tradeFundingData = tradeMeta.get(asset.tradexyzCoin!)
     const asterFunding: FundingData = {
       fundingRate: funding?.fundingRate ?? 0,
       fundingIntervalHours: funding?.fundingIntervalHours ?? 8, // 默认 8h（保守）
@@ -508,8 +508,12 @@ async function executeEntry(
         reduceOnly: true,
       })
       const rollbackQty = parseFloat(rollbackResult.executedQty)
-      if (rollbackResult.status === "FILLED" && rollbackQty > 0) {
+      const originalQty = parseFloat(asterResult.value.executedQty)
+      if (rollbackResult.status === "FILLED" && rollbackQty > 0 && Math.abs(rollbackQty - originalQty) / originalQty < 0.01) {
         rollbackStatus = "ok"
+      } else if (rollbackResult.status === "FILLED" && rollbackQty > 0) {
+        rollbackStatus = `partial(rolled=${rollbackQty}, original=${originalQty})`
+        console.error(`\x1b[31m  ✗✗ Aster 回滚部分成交！rolled=${rollbackQty} vs original=${originalQty} — 需手动处理\x1b[0m`)
       } else {
         rollbackStatus = `incomplete(status=${rollbackResult.status}, qty=${rollbackResult.executedQty})`
         console.error(`\x1b[31m  ✗✗ Aster 回滚未完全成交！status=${rollbackResult.status} qty=${rollbackResult.executedQty} — 需手动处理\x1b[0m`)
@@ -543,8 +547,13 @@ async function executeEntry(
         reduceOnly: true,
         orderType: "Ioc",
       })
-      if (rollbackResult.status === "filled") {
+      const rollbackQty = parseFloat(rollbackResult.filledSize ?? "0")
+      const originalQty = parseFloat(tradeResult.value.filledSize ?? "0")
+      if (rollbackResult.status === "filled" && rollbackQty > 0 && Math.abs(rollbackQty - originalQty) / originalQty < 0.01) {
         rollbackStatus = "ok"
+      } else if (rollbackResult.status === "filled" && rollbackQty > 0) {
+        rollbackStatus = `partial(rolled=${rollbackQty}, original=${originalQty})`
+        console.error(`\x1b[31m  ✗✗ Trade 回滚部分成交！rolled=${rollbackQty} vs original=${originalQty} — 需手动处理\x1b[0m`)
       } else {
         rollbackStatus = `incomplete(status=${rollbackResult.status}, error=${rollbackResult.error})`
         console.error(`\x1b[31m  ✗✗ Trade 回滚未完全成交！status=${rollbackResult.status} — 需手动处理\x1b[0m`)
@@ -789,22 +798,13 @@ async function executeExit(
     }
   }
 
-  // 部分成功也记录 PnL（用加权均价）
-  if (asterFillQty > 0) asterCloseFillPrice = asterFillNotional / asterFillQty
-  if (tradeFillQty > 0) tradeCloseFillPrice = tradeFillNotional / tradeFillQty
-
-  if (asterClosed || tradeClosed || asterFillQty > 0 || tradeFillQty > 0) {
-    const pnl = computeClosePnl(pos, asterCloseFillPrice, tradeCloseFillPrice)
-    positions.closePosition(pos.id, pnl)
-    console.error(
-      `\x1b[31m[CRITICAL] ${pos.asset} 平仓不完整！` +
-      `Aster: ${asterClosed ? "ok" : `剩余 ${asterRemainingSize.toFixed(4)}`} | ` +
-      `Trade: ${tradeClosed ? "ok" : `剩余 ${tradeRemainingSize.toFixed(4)}`}` +
-      ` — 需手动处理\x1b[0m`,
-    )
-  } else {
-    console.error(`\x1b[31m[CRITICAL] ${pos.asset} 平仓 ${STRATEGY.maxRetries} 次均失败！需手动处理\x1b[0m`)
-  }
+  // 平仓不完整：保持 active 状态，下一轮自动重试
+  // 记录部分成交信息供日志参考
+  console.error(
+    `\x1b[31m[CRITICAL] ${pos.asset} 平仓 ${STRATEGY.maxRetries} 次重试后仍不完整，保持 active 下轮重试。` +
+    `Aster: ${asterClosed ? "ok" : `剩余 ${asterRemainingSize.toFixed(4)}`} | ` +
+    `Trade: ${tradeClosed ? "ok" : `剩余 ${tradeRemainingSize.toFixed(4)}`}\x1b[0m`,
+  )
 }
 
 // ============================================================
@@ -875,9 +875,10 @@ async function monitorPositions(
       positions.updateLegPnl(pos.id, "asterdex", asterPnl)
       positions.updateLegPnl(pos.id, "tradexyz", tradePnl)
 
-      // 检查出场条件
+      // 检查出场条件（M4: 重新获取 pos，确保包含最新 FR 快照）
+      const freshPos = positions.getById(pos.id) ?? pos
       const exitTrigger = positions.checkExitConditions(
-        pos,
+        freshPos,
         currentExecSpreadPct,
         currentDailyFr,
         { asterdex: asterPnl, tradexyz: tradePnl },
@@ -967,6 +968,17 @@ async function reconcilePositions(
 
 async function runTrader(): Promise<void> {
   const config = loadConfig()
+
+  // M3: 校验 ACTIVE_ASSETS 中的资产名是否都存在于 TRACKED_ASSETS
+  const knownNames = new Set(TRACKED_ASSETS.map(a => a.name))
+  const invalid = config.activeAssets.filter(name => !knownNames.has(name))
+  if (invalid.length > 0) {
+    throw new Error(
+      `ACTIVE_ASSETS 含无效资产名: [${invalid.join(", ")}]。` +
+      `可用资产: [${[...knownNames].join(", ")}]`
+    )
+  }
+
   const positions = new PositionManager(config.dryRun ? "./positions-dry.json" : "./positions.json")
 
   console.log("\x1b[36m")

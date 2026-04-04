@@ -67,7 +67,7 @@ export class AsterdexClient {
   }
 
   private buildSignedParams(params: Record<string, string | number | boolean>): string {
-    const withTimestamp = { ...params, timestamp: Date.now() }
+    const withTimestamp = { ...params, recvWindow: 10_000, timestamp: Date.now() }
     const qs = Object.entries(withTimestamp)
       .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
       .join("&")
