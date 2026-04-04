@@ -8,7 +8,8 @@
     "record": "bun run recorder.ts",
     "analyze": "bun run analyze_spread.ts",
     "trade": "bun run trader.ts",
-    "lint": "bunx tsc --noEmit"
+    "lint": "bunx tsc --noEmit",
+    "test": "bun test"
   },
   "devDependencies": {
     "@types/bun": "latest"

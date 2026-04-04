@@ -121,7 +121,7 @@ let _asterdexPrecisionCache: Map<string, AsterdexPrecision> | null = null
 let _asterdexPrecisionCacheTime = 0
 const PRECISION_CACHE_TTL_MS = 3_600_000 // 1 小时过期
 
-function decimalPlaces(x: number): number {
+export function decimalPlaces(x: number): number {
   if (!x || !isFinite(x)) return 0
   const s = x.toString()
   if (s.includes("e-")) {

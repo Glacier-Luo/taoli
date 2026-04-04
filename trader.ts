@@ -66,7 +66,7 @@ interface ArbitrageSignal {
 // 场景分类（8 种情景矩阵）
 // ============================================================
 
-function classifyScenario(
+export function classifyScenario(
   spreadPositive: boolean,
   asterSide: 1 | -1,
   asterFr: number,
@@ -97,7 +97,7 @@ function classifyScenario(
  * 每腿贡献 = -fr × side × (24 / intervalHours) × notional
  * AsterDEX 结算周期因资产而异（1/4/8h），Trade.xyz 统一 1h
  */
-function computeDailyFr(
+export function computeDailyFr(
   asterFr: number,
   tradeFr: number,
   asterSide: 1 | -1,
@@ -133,7 +133,7 @@ function getTradeSzDecimals(coin: string): number {
   return tradeSzDecimalsCache.get(coin) ?? 4
 }
 /** Hyperliquid 价格精度：5 位有效数字 */
-function toSigFigs(price: number, sigFigs: number = 5): string {
+export function toSigFigs(price: number, sigFigs: number = 5): string {
   if (!price || !isFinite(price)) return "0"
   return Number(price.toPrecision(sigFigs)).toString()
 }
@@ -622,7 +622,7 @@ async function executeEntry(
  * 根据入场和出场实际成交价计算 PnL
  * 如果 exitPrice 不可用（部分平仓失败），使用入场价估算（PnL=0）
  */
-function computeClosePnl(
+export function computeClosePnl(
   pos: Position,
   asterExitPrice?: number,
   tradeExitPrice?: number,
@@ -1231,4 +1231,4 @@ async function runTrader(): Promise<void> {
   console.log(`\x1b[33m[SHUTDOWN]\x1b[0m 完成。活跃仓位 ${activeCount} 个（已保留，下次启动继续监控）。`)
 }
 
-runTrader()
+if (import.meta.main) runTrader()
