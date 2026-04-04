@@ -108,11 +108,12 @@ function computeDailyFr(
 // 信号检测
 // ============================================================
 
-async function fetchMarketSnapshots(): Promise<MarketSnapshot[]> {
+async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapshot[]> {
   const snapshots: MarketSnapshot[] = []
 
-  // 筛选同时有 asterdex + tradexyz 的资产
-  const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz)
+  // 筛选同时有 asterdex + tradexyz 的资产（如指定 activeAssets 则只交易这些）
+  const assetSet = config.activeAssets.length > 0 ? new Set(config.activeAssets) : null
+  const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz && (!assetSet || assetSet.has(a.name)))
 
   // 并行获取数据（用 allSettled 防止单资产失败导致全部丢失）
   // M1: 同时获取 Ostium 价格（含 isMarketOpen 市场开放状态）
@@ -976,7 +977,7 @@ async function runTrader(): Promise<void> {
     `入场: ${config.entryMode.padEnd(12)}              ║`)
   console.log(`║  轮询: ${STRATEGY.pollIntervalMs / 1000}s | ` +
     `名义: $${STRATEGY.notional}/腿 | ` +
-    `费用: $${STRATEGY.roundTripFee}/回合             ║`)
+    `资产: ${config.activeAssets.length > 0 ? config.activeAssets.join(",") : "全部"}        ║`)
   console.log("╚══════════════════════════════════════════════════════════════╝")
   console.log("\x1b[0m")
 
@@ -996,8 +997,9 @@ async function runTrader(): Promise<void> {
 
   // C3: 设置杠杆和保证金模式（防止平台默认高杠杆导致爆仓距离过近）
   if (!config.dryRun) {
-    const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz)
-    console.log(`\x1b[90m设置杠杆 ${STRATEGY.leverage}x + ISOLATED 模式...\x1b[0m`)
+    const assetSet = config.activeAssets.length > 0 ? new Set(config.activeAssets) : null
+    const eligible = TRACKED_ASSETS.filter(a => a.asterdex && a.tradexyz && (!assetSet || assetSet.has(a.name)))
+    console.log(`\x1b[90m设置杠杆 ${STRATEGY.leverage}x + ISOLATED 模式 (${eligible.map(a => a.name).join(",")})...\x1b[0m`)
     for (const asset of eligible) {
       try {
         await asterdex.setLeverage(asset.asterdex!, STRATEGY.leverage)
@@ -1060,7 +1062,7 @@ async function runTrader(): Promise<void> {
 
     try {
       // 获取市场数据
-      const snapshots = await fetchMarketSnapshots()
+      const snapshots = await fetchMarketSnapshots(config)
 
       // 监控已有仓位
       await monitorPositions(snapshots, positions, asterdex, tradexyz, config)

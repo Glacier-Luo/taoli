@@ -79,7 +79,7 @@ export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
 
   // === AsterDex + Trade.xyz 重合 ===
   { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "xyz:INTC" },
-  { name: "EWY",    category: "index",     tier: 2, asterdex: "EWYUSDT",    tradexyz: "xyz:EWY" },
+  { name: "EWY",    category: "index",     asterdex: "EWYUSDT",    tradexyz: "xyz:EWY" },
   { name: "NATGAS", category: "commodity", tier: 2, asterdex: "NATGASUSDT", tradexyz: "xyz:NATGAS" },
 
   // === Trade.xyz + Ostium 重合 ===
@@ -93,7 +93,7 @@ export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
   { name: "ORCL",   category: "stock",                             tradexyz: "xyz:ORCL",      ostium: "ORCL" },
   { name: "PLTR",   category: "stock",                             tradexyz: "xyz:PLTR",      ostium: "PLTR" },
   { name: "RIVN",   category: "stock",                             tradexyz: "xyz:RIVN",      ostium: "RIVN" },
-  { name: "BRENT",  category: "commodity", tier: 1,                tradexyz: "xyz:BRENTOIL",  ostium: "BRENT" },
+  { name: "BRENT",  category: "commodity",                         tradexyz: "xyz:BRENTOIL",  ostium: "BRENT" },
 ] as const
 
 // 一二三级套利资产

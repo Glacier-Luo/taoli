@@ -50,6 +50,7 @@ export interface TradingConfig {
   }
   readonly dryRun: boolean
   readonly entryMode: "net_3d" | "spread_only"
+  readonly activeAssets: readonly string[]  // 允许交易的资产名，空数组=全部
 }
 
 // ============================================================
@@ -59,7 +60,10 @@ export interface TradingConfig {
 export function loadConfig(): TradingConfig {
   const dryRun = Bun.env.DRY_RUN !== "false" // 默认 true（安全第一）
   const entryMode = Bun.env.ENTRY_MODE === "spread_only" ? "spread_only" as const : "net_3d" as const
-
+  // ACTIVE_ASSETS=CL,GOOG,NATGAS（逗号分隔，留空=仅 CL）
+  const activeAssets = Bun.env.ACTIVE_ASSETS
+    ? Bun.env.ACTIVE_ASSETS.split(",").map(s => s.trim()).filter(Boolean)
+    : ["CL"]
   // DRY_RUN 模式下不需要 API Key（交易客户端不会被创建）
   if (!dryRun) {
     if (!Bun.env.ASTERDEX_API_KEY) throw new Error("ASTERDEX_API_KEY not configured in .env")
@@ -78,5 +82,6 @@ export function loadConfig(): TradingConfig {
     },
     dryRun,
     entryMode,
+    activeAssets,
   }
 }
