@@ -91,7 +91,7 @@ async function collectOneTick(round: number): Promise<PriceRow[]> {
 
   for (const asset of TRACKED_ASSETS) {
     if (asset.asterdex) asterdexTasks.push({ asset, symbol: asset.asterdex })
-    if (asset.tradexyz) tradexyzTasks.push({ asset, coin: asset.tradexyz })
+    if (asset.tradexyz) tradexyzTasks.push({ asset, coin: asset.tradexyz })  // coin = universe name
     if (asset.ostium) ostiumAssets.push(asset)
   }
 
@@ -107,7 +107,7 @@ async function collectOneTick(round: number): Promise<PriceRow[]> {
     // Trade.xyz: 订单簿（每个资产并行）
     Promise.allSettled(
       tradexyzTasks.map(async ({ asset, coin }) => {
-        const book = await fetchTradeXyzL2Book(coin)
+        const book = await fetchTradeXyzL2Book(`xyz:${coin}`)
         const vwap = book ? orderBookToVwapPriceData(book) : null
         return { asset, coin, vwap }
       }),

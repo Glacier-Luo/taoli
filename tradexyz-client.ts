@@ -10,7 +10,7 @@ import { privateKeyToAccount } from "viem/accounts"
 // ============================================================
 
 export interface TradeXyzOrderParams {
-  readonly coin: string        // 如 "xyz:CL"
+  readonly coin: string        // Hyperliquid universe name，如 "CL"
   readonly isBuy: boolean
   readonly price: string       // 限价
   readonly size: string        // 数量

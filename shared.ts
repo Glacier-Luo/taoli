@@ -10,8 +10,7 @@ export interface AssetMapping {
   category: "stock" | "commodity" | "index" | "forex" | "crypto"
   tier?: 1 | 2 | 3  // 套利优先级
   asterdex?: string
-  tradexyz?: string       // l2Book / 下单用的 coin（如 "xyz:AAPL"）
-  tradexyzCoin?: string   // Hyperliquid universe 返回的 name（如 "AAPL"、"GOOGL"、"PLATINUM"）
+  tradexyz?: string       // Hyperliquid universe name（如 "AAPL"、"GOOGL"、"PLATINUM"），REST API 需加 "xyz:" 前缀
   ostium?: string
 }
 
@@ -61,40 +60,40 @@ export type Platform = "asterdex" | "tradexyz" | "ostium"
 
 export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
   // === 三方重合: AsterDex + Trade.xyz + Ostium ===
-  { name: "AAPL",   category: "stock",     asterdex: "AAPLUSDT",   tradexyz: "xyz:AAPL",      tradexyzCoin: "AAPL",      ostium: "AAPL" },
-  { name: "AMZN",   category: "stock",     asterdex: "AMZNUSDT",   tradexyz: "xyz:AMZN",      tradexyzCoin: "AMZN",      ostium: "AMZN" },
-  { name: "GOOG",   category: "stock",     tier: 2, asterdex: "GOOGLUSDT",  tradexyz: "xyz:GOOGL",     tradexyzCoin: "GOOGL",     ostium: "GOOG" },
-  { name: "MSFT",   category: "stock",     asterdex: "MSFTUSDT",   tradexyz: "xyz:MSFT",      tradexyzCoin: "MSFT",      ostium: "MSFT" },
-  { name: "MSTR",   category: "stock",     tier: 3, asterdex: "MSTRUSDT",   tradexyz: "xyz:MSTR",      tradexyzCoin: "MSTR",      ostium: "MSTR" },
-  { name: "TSLA",   category: "stock",     asterdex: "TSLAUSDT",   tradexyz: "xyz:TSLA",      tradexyzCoin: "TSLA",      ostium: "TSLA" },
-  { name: "NVDA",   category: "stock",     tier: 3, asterdex: "NVDAUSDT",   tradexyz: "xyz:NVDA",      tradexyzCoin: "NVDA",      ostium: "NVDA" },
-  { name: "HOOD",   category: "stock",     tier: 3, asterdex: "HOODUSDT",   tradexyz: "xyz:HOOD",      tradexyzCoin: "HOOD",      ostium: "HOOD" },
-  { name: "GOLD",   category: "commodity", asterdex: "XAUUSDT",    tradexyz: "xyz:GOLD",      tradexyzCoin: "GOLD",      ostium: "XAU" },
-  { name: "SILVER", category: "commodity", tier: 3, asterdex: "XAGUSDT",    tradexyz: "xyz:SILVER",    tradexyzCoin: "SILVER",    ostium: "XAG" },
-  { name: "PLAT",   category: "commodity", tier: 3, asterdex: "XPTUSDT",    tradexyz: "xyz:PLATINUM",  tradexyzCoin: "PLATINUM",  ostium: "XPT" },
-  { name: "PALL",   category: "commodity", tier: 2, asterdex: "XPDUSDT",    tradexyz: "xyz:PALLADIUM", tradexyzCoin: "PALLADIUM", ostium: "XPD" },
-  { name: "COPPER", category: "commodity", asterdex: "XCUUSDT",    tradexyz: "xyz:COPPER",    tradexyzCoin: "COPPER",    ostium: "HG" },
-  { name: "CL",     category: "commodity", tier: 1, asterdex: "CLUSDT",     tradexyz: "xyz:CL",        tradexyzCoin: "CL",        ostium: "CL" },
-  { name: "SPX",    category: "index",                             tradexyz: "xyz:SP500",     tradexyzCoin: "SP500",     ostium: "SPX" },
+  { name: "AAPL",   category: "stock",     asterdex: "AAPLUSDT",   tradexyz: "AAPL",      ostium: "AAPL" },
+  { name: "AMZN",   category: "stock",     asterdex: "AMZNUSDT",   tradexyz: "AMZN",      ostium: "AMZN" },
+  { name: "GOOG",   category: "stock",     tier: 2, asterdex: "GOOGLUSDT",  tradexyz: "GOOGL",     ostium: "GOOG" },
+  { name: "MSFT",   category: "stock",     asterdex: "MSFTUSDT",   tradexyz: "MSFT",      ostium: "MSFT" },
+  { name: "MSTR",   category: "stock",     tier: 3, asterdex: "MSTRUSDT",   tradexyz: "MSTR",      ostium: "MSTR" },
+  { name: "TSLA",   category: "stock",     asterdex: "TSLAUSDT",   tradexyz: "TSLA",      ostium: "TSLA" },
+  { name: "NVDA",   category: "stock",     tier: 3, asterdex: "NVDAUSDT",   tradexyz: "NVDA",      ostium: "NVDA" },
+  { name: "HOOD",   category: "stock",     tier: 3, asterdex: "HOODUSDT",   tradexyz: "HOOD",      ostium: "HOOD" },
+  { name: "GOLD",   category: "commodity", asterdex: "XAUUSDT",    tradexyz: "GOLD",      ostium: "XAU" },
+  { name: "SILVER", category: "commodity", tier: 3, asterdex: "XAGUSDT",    tradexyz: "SILVER",    ostium: "XAG" },
+  { name: "PLAT",   category: "commodity", tier: 3, asterdex: "XPTUSDT",    tradexyz: "PLATINUM",  ostium: "XPT" },
+  { name: "PALL",   category: "commodity", tier: 2, asterdex: "XPDUSDT",    tradexyz: "PALLADIUM", ostium: "XPD" },
+  { name: "COPPER", category: "commodity", asterdex: "XCUUSDT",    tradexyz: "COPPER",    ostium: "HG" },
+  { name: "CL",     category: "commodity", tier: 1, asterdex: "CLUSDT",     tradexyz: "CL",        ostium: "CL" },
+  { name: "SPX",    category: "index",                             tradexyz: "SP500",     ostium: "SPX" },
   { name: "QQQ",    category: "index",     asterdex: "QQQUSDT" },
 
   // === AsterDex + Trade.xyz 重合 ===
-  { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "xyz:INTC",      tradexyzCoin: "INTC" },
-  { name: "EWY",    category: "index",     asterdex: "EWYUSDT",    tradexyz: "xyz:EWY",       tradexyzCoin: "EWY" },
-  { name: "NATGAS", category: "commodity", tier: 2, asterdex: "NATGASUSDT", tradexyz: "xyz:NATGAS",    tradexyzCoin: "NATGAS" },
+  { name: "INTC",   category: "stock",     asterdex: "INTCUSDT",   tradexyz: "INTC" },
+  { name: "EWY",    category: "index",     asterdex: "EWYUSDT",    tradexyz: "EWY" },
+  { name: "NATGAS", category: "commodity", tier: 2, asterdex: "NATGASUSDT", tradexyz: "NATGAS" },
 
   // === Trade.xyz + Ostium 重合 ===
-  { name: "AMD",    category: "stock",                             tradexyz: "xyz:AMD",       tradexyzCoin: "AMD",       ostium: "AMD" },
-  { name: "BABA",   category: "stock",                             tradexyz: "xyz:BABA",      tradexyzCoin: "BABA",      ostium: "BABA" },
-  { name: "COIN",   category: "stock",                             tradexyz: "xyz:COIN",      tradexyzCoin: "COIN",      ostium: "COIN" },
-  { name: "COST",   category: "stock",                             tradexyz: "xyz:COST",      tradexyzCoin: "COST",      ostium: "COST" },
-  { name: "CRCL",   category: "stock",                             tradexyz: "xyz:CRCL",      tradexyzCoin: "CRCL",      ostium: "CRCL" },
-  { name: "META",   category: "stock",                             tradexyz: "xyz:META",      tradexyzCoin: "META",      ostium: "META" },
-  { name: "NFLX",   category: "stock",                             tradexyz: "xyz:NFLX",      tradexyzCoin: "NFLX",      ostium: "NFLX" },
-  { name: "ORCL",   category: "stock",                             tradexyz: "xyz:ORCL",      tradexyzCoin: "ORCL",      ostium: "ORCL" },
-  { name: "PLTR",   category: "stock",                             tradexyz: "xyz:PLTR",      tradexyzCoin: "PLTR",      ostium: "PLTR" },
-  { name: "RIVN",   category: "stock",                             tradexyz: "xyz:RIVN",      tradexyzCoin: "RIVN",      ostium: "RIVN" },
-  { name: "BRENT",  category: "commodity",                         tradexyz: "xyz:BRENTOIL",  tradexyzCoin: "BRENTOIL",  ostium: "BRENT" },
+  { name: "AMD",    category: "stock",                             tradexyz: "AMD",       ostium: "AMD" },
+  { name: "BABA",   category: "stock",                             tradexyz: "BABA",      ostium: "BABA" },
+  { name: "COIN",   category: "stock",                             tradexyz: "COIN",      ostium: "COIN" },
+  { name: "COST",   category: "stock",                             tradexyz: "COST",      ostium: "COST" },
+  { name: "CRCL",   category: "stock",                             tradexyz: "CRCL",      ostium: "CRCL" },
+  { name: "META",   category: "stock",                             tradexyz: "META",      ostium: "META" },
+  { name: "NFLX",   category: "stock",                             tradexyz: "NFLX",      ostium: "NFLX" },
+  { name: "ORCL",   category: "stock",                             tradexyz: "ORCL",      ostium: "ORCL" },
+  { name: "PLTR",   category: "stock",                             tradexyz: "PLTR",      ostium: "PLTR" },
+  { name: "RIVN",   category: "stock",                             tradexyz: "RIVN",      ostium: "RIVN" },
+  { name: "BRENT",  category: "commodity",                         tradexyz: "BRENTOIL",  ostium: "BRENT" },
 ] as const
 
 // 一二三级套利资产

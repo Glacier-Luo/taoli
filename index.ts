@@ -178,18 +178,17 @@ async function fetchAllPrices(): Promise<Map<string, PlatformPrices>> {
     .filter((m) => m.asterdex)
     .map((m) => m.asterdex!)
 
-  const tradexyzCoins = ALL_ASSET_MAPPINGS
+  const tradexyzAssets = ALL_ASSET_MAPPINGS
     .filter((m) => m.tradexyz)
-    .map((m) => m.tradexyz!)
 
   // 并行: AsterDex bookTicker + Trade.xyz meta(fallback) + Trade.xyz L2Book + Ostium
   const [asterdexMap, tradexyzMeta, bookResults, ostiumMap] = await Promise.all([
     fetchAsterdexBookTickers(asterdexSymbols),
     fetchTradeXyzMeta(),
     Promise.allSettled(
-      tradexyzCoins.map(async (coin) => {
-        const book = await fetchTradeXyzL2Book(coin)
-        return { coin, book }
+      tradexyzAssets.map(async (m) => {
+        const book = await fetchTradeXyzL2Book(`xyz:${m.tradexyz!}`)
+        return { coin: m.tradexyz!, book }
       }),
     ),
     fetchOstiumPrices(),

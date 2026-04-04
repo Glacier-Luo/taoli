@@ -33,7 +33,7 @@ export const STRATEGY = {
   // 执行参数
   pollIntervalMs: 5_000,          // 轮询间隔 5 秒
   maxRetries: 3,                   // 下单失败最大重试
-  retryDelaysMs: [1_000, 2_000, 4_000] as readonly number[],
+  retryDelaysMs: [1_000, 2_000] as readonly number[],
 } as const
 
 // ============================================================

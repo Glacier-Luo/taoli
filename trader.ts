@@ -154,7 +154,7 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
   // 并行获取 Trade.xyz L2Book
   const tradeBooks = await Promise.allSettled(
     eligible.map(async asset => {
-      const book = await fetchTradeXyzL2Book(asset.tradexyz!)
+      const book = await fetchTradeXyzL2Book(`xyz:${asset.tradexyz!}`)
       return { asset, book }
     }),
   )
@@ -174,7 +174,7 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
     const tradeVwap = tradeBookMap.get(asset.name)
     if (!tradeVwap) continue
 
-    const tradeFundingData = tradeMeta.get(asset.tradexyzCoin!)
+    const tradeFundingData = tradeMeta.get(asset.tradexyz!)
     const asterFunding: FundingData = {
       fundingRate: funding?.fundingRate ?? 0,
       fundingIntervalHours: funding?.fundingIntervalHours ?? 8, // 默认 8h（保守）
@@ -378,8 +378,7 @@ async function executeEntry(
     net3d: signal.net3dTotal,
     dryRun: config.dryRun,
     asterSymbol: asset.asterdex!,
-    tradeSymbol: asset.tradexyzCoin!,
-    tradeRestSymbol: asset.tradexyz!,
+    tradeSymbol: asset.tradexyz!,
   })
 
   console.log(
@@ -428,7 +427,7 @@ async function executeEntry(
       timeInForce: "IOC",
     }),
     tradexyz.placeOrder({
-      coin: asset.tradexyzCoin!,
+      coin: asset.tradexyz!,
       isBuy: tradeIsBuy,
       // IOC 加 3% 滑点缓冲，防止价格微动导致不成交
       price: (tradeIsBuy
@@ -542,7 +541,7 @@ async function executeEntry(
         ? (actualTradePrice * (1 + 0.03)).toFixed(2)
         : (actualTradePrice * (1 - 0.03)).toFixed(2)
       const rollbackResult = await tradexyz.placeOrder({
-        coin: asset.tradexyzCoin!,
+        coin: asset.tradexyz!,
         isBuy: rollbackIsBuy,
         price: rollbackPrice,
         size: tradeResult.value.filledSize!,
@@ -602,11 +601,11 @@ function computeClosePnl(
 
   const spreadIncome = asterPnl + tradePnl
 
-  // L1: 使用实际时间差计权
+  // 使用实际时间差计权（首条用开仓时间到首快照的间隔）
   const frIncomeActual = pos.frHistory.reduce((sum, snap, i, arr) => {
     const dtSec = i > 0
       ? Math.max(0, (snap.timestamp - arr[i - 1]!.timestamp) / 1000)
-      : STRATEGY.pollIntervalMs / 1000
+      : Math.max(0, (snap.timestamp - pos.openStartTimestamp) / 1000)
     return sum + snap.dailyFr / 24 / 3600 * dtSec
   }, 0)
 
@@ -691,7 +690,7 @@ async function executeExit(
       // 重试或无快照：获取最新 orderbook
       const [freshAsterBook, freshTradeBook] = await Promise.allSettled([
         !asterClosed ? fetchAsterdexDepth(pos.legs.asterdex.symbol, 20) : Promise.resolve(null),
-        !tradeClosed ? fetchTradeXyzL2Book(pos.legs.tradexyz.restSymbol ?? pos.legs.tradexyz.symbol) : Promise.resolve(null),
+        !tradeClosed ? fetchTradeXyzL2Book(`xyz:${pos.legs.tradexyz.symbol}`) : Promise.resolve(null),
       ])
       const asterBook = freshAsterBook.status === "fulfilled" ? freshAsterBook.value : null
       const tradeBook = freshTradeBook.status === "fulfilled" ? freshTradeBook.value : null
@@ -757,7 +756,7 @@ async function executeExit(
           if ((val.status === "FILLED" || val.status === "PARTIALLY_FILLED") && filled > 0) {
             asterFillNotional += filled * parseFloat(val.avgPrice)
             asterFillQty += filled
-            asterRemainingSize -= filled
+            asterRemainingSize = Math.max(0, asterRemainingSize - filled)
             // C2: 只有全部平完才标记 closed（容忍 0.0001 精度误差）
             if (asterRemainingSize < 0.0001) {
               asterClosed = true
@@ -772,7 +771,7 @@ async function executeExit(
           if (filled > 0) {
             tradeFillNotional += filled * parseFloat(val.avgPrice ?? "0")
             tradeFillQty += filled
-            tradeRemainingSize -= filled
+            tradeRemainingSize = Math.max(0, tradeRemainingSize - filled)
             if (tradeRemainingSize < 0.0001) {
               tradeClosed = true
               tradeCloseFillPrice = tradeFillQty > 0 ? tradeFillNotional / tradeFillQty : undefined
@@ -1022,7 +1021,7 @@ async function runTrader(): Promise<void> {
         console.error(`\x1b[33m  Aster ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
       }
       try {
-        await tradexyz.setLeverage(asset.tradexyzCoin!, STRATEGY.leverage, false)
+        await tradexyz.setLeverage(asset.tradexyz!, STRATEGY.leverage, false)
       } catch (err) {
         console.error(`\x1b[33m  Trade ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
       }
