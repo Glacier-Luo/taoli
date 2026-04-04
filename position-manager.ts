@@ -20,7 +20,8 @@ export type TradeDirection = "long_aster_short_trade" | "long_trade_short_aster"
 
 export interface LegInfo {
   readonly platform: "asterdex" | "tradexyz"
-  readonly symbol: string
+  readonly symbol: string          // SDK/API 主键（asterdex: "CLUSDT", tradexyz: "CL"）
+  readonly restSymbol?: string     // REST API 格式（仅 tradexyz 需要，如 "xyz:CL"）
   readonly side: 1 | -1            // +1=多头, -1=空头
   orderId?: number
   fillPrice?: number
@@ -130,6 +131,7 @@ export class PositionManager {
     dryRun: boolean
     asterSymbol: string
     tradeSymbol: string
+    tradeRestSymbol: string    // REST API 格式（如 "xyz:CL"）
   }): Position {
     const now = Date.now()
     const dateStr = new Date(now).toISOString().replace(/[-:T]/g, "").slice(0, 14)
@@ -154,7 +156,7 @@ export class PositionManager {
       openStartTimestamp: now,
       legs: {
         asterdex: { platform: "asterdex", symbol: params.asterSymbol, side: asterSide },
-        tradexyz: { platform: "tradexyz", symbol: params.tradeSymbol, side: tradeSide },
+        tradexyz: { platform: "tradexyz", symbol: params.tradeSymbol, restSymbol: params.tradeRestSymbol, side: tradeSide },
       },
       monitoringEvents: [],
       frHistory: [],

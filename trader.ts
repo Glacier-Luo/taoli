@@ -379,6 +379,7 @@ async function executeEntry(
     dryRun: config.dryRun,
     asterSymbol: asset.asterdex!,
     tradeSymbol: asset.tradexyzCoin!,
+    tradeRestSymbol: asset.tradexyz!,
   })
 
   console.log(
@@ -690,7 +691,7 @@ async function executeExit(
       // 重试或无快照：获取最新 orderbook
       const [freshAsterBook, freshTradeBook] = await Promise.allSettled([
         !asterClosed ? fetchAsterdexDepth(pos.legs.asterdex.symbol, 20) : Promise.resolve(null),
-        !tradeClosed ? fetchTradeXyzL2Book(pos.legs.tradexyz.symbol) : Promise.resolve(null),
+        !tradeClosed ? fetchTradeXyzL2Book(pos.legs.tradexyz.restSymbol ?? pos.legs.tradexyz.symbol) : Promise.resolve(null),
       ])
       const asterBook = freshAsterBook.status === "fulfilled" ? freshAsterBook.value : null
       const tradeBook = freshTradeBook.status === "fulfilled" ? freshTradeBook.value : null
@@ -1040,9 +1041,10 @@ async function runTrader(): Promise<void> {
   }
   const orphanClosing = positions.getAll().filter(p => p.status === "closing")
   if (orphanClosing.length > 0) {
-    console.log(`\x1b[31m⚠️  发现 ${orphanClosing.length} 个 "closing" 状态的仓位（平仓可能未完成）:\x1b[0m`)
+    console.log(`\x1b[33m⚠️  发现 ${orphanClosing.length} 个 "closing" 状态的仓位，自动回退为 active 重试平仓:\x1b[0m`)
     for (const p of orphanClosing) {
-      console.log(`  \x1b[31m${p.asset} — 需手动检查平台实际持仓！\x1b[0m`)
+      positions.revertToActive(p.id)
+      console.log(`  \x1b[33m${p.asset} → active（需检查平台实际持仓）\x1b[0m`)
     }
   }
 
