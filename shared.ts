@@ -98,7 +98,7 @@ export const ALL_ASSET_MAPPINGS: readonly AssetMapping[] = [
 ] as const
 
 // 一二三级套利资产
-export const TRACKED_ASSETS = ALL_ASSET_MAPPINGS.filter((m) => m.tier != null) as AssetMapping[]
+export const TRACKED_ASSETS = ALL_ASSET_MAPPINGS.filter((m) => m.tier != null) as readonly AssetMapping[]
 
 // ============================================================
 // API 端点

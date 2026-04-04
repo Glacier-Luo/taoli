@@ -146,7 +146,7 @@ export class TradeXyzClient {
         size: ap.position.szi,
         entryPrice: ap.position.entryPx,
         unrealizedPnl: ap.position.unrealizedPnl,
-        leverage: ap.position.leverage.value,
+        leverage: Number(ap.position.leverage.value),
         leverageType: ap.position.leverage.type,
       }))
   }

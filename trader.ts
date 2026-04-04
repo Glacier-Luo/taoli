@@ -98,6 +98,7 @@ function computeDailyFr(
   asterIntervalHours: number,
   tradeIntervalHours: number,
 ): number {
+  if (asterIntervalHours <= 0 || tradeIntervalHours <= 0) return 0
   const tradeSide = -asterSide as 1 | -1
   const asterDaily = -asterFr * asterSide * (24 / asterIntervalHours)
   const tradeDaily = -tradeFr * tradeSide * (24 / tradeIntervalHours)
@@ -244,7 +245,7 @@ function detectSignals(
       execSpreadPct = execSpreadTradeHigh
     }
 
-    if (execSpreadPct <= 0) continue
+    if (!(execSpreadPct > 0)) continue // NaN 也会被过滤
 
     // 场景分类
     const asterSide: 1 | -1 = direction === "long_aster_short_trade" ? 1 : -1
@@ -377,7 +378,7 @@ async function executeEntry(
     net3d: signal.net3dTotal,
     dryRun: config.dryRun,
     asterSymbol: asset.asterdex!,
-    tradeSymbol: asset.tradexyz!,
+    tradeSymbol: asset.tradexyzCoin!,
   })
 
   console.log(
@@ -426,7 +427,7 @@ async function executeEntry(
       timeInForce: "IOC",
     }),
     tradexyz.placeOrder({
-      coin: asset.tradexyz!,
+      coin: asset.tradexyzCoin!,
       isBuy: tradeIsBuy,
       // IOC 加 3% 滑点缓冲，防止价格微动导致不成交
       price: (tradeIsBuy
@@ -540,7 +541,7 @@ async function executeEntry(
         ? (actualTradePrice * (1 + 0.03)).toFixed(2)
         : (actualTradePrice * (1 - 0.03)).toFixed(2)
       const rollbackResult = await tradexyz.placeOrder({
-        coin: asset.tradexyz!,
+        coin: asset.tradexyzCoin!,
         isBuy: rollbackIsBuy,
         price: rollbackPrice,
         size: tradeResult.value.filledSize!,
@@ -798,10 +799,10 @@ async function executeExit(
     }
   }
 
-  // 平仓不完整：保持 active 状态，下一轮自动重试
-  // 记录部分成交信息供日志参考
+  // 平仓不完整：回退为 active 状态，下一轮自动重试
+  positions.revertToActive(pos.id)
   console.error(
-    `\x1b[31m[CRITICAL] ${pos.asset} 平仓 ${STRATEGY.maxRetries} 次重试后仍不完整，保持 active 下轮重试。` +
+    `\x1b[31m[CRITICAL] ${pos.asset} 平仓 ${STRATEGY.maxRetries} 次重试后仍不完整，回退 active 下轮重试。` +
     `Aster: ${asterClosed ? "ok" : `剩余 ${asterRemainingSize.toFixed(4)}`} | ` +
     `Trade: ${tradeClosed ? "ok" : `剩余 ${tradeRemainingSize.toFixed(4)}`}\x1b[0m`,
   )
@@ -885,7 +886,7 @@ async function monitorPositions(
       )
 
       if (exitTrigger) {
-        await executeExit(pos, exitTrigger, asterdex, tradexyz, positions, config, snap)
+        await executeExit(freshPos, exitTrigger, asterdex, tradexyz, positions, config, snap)
       }
     } catch (err) {
       console.error(`\x1b[31m[ERROR] ${pos.asset} 监控异常，跳过本轮:\x1b[0m`, err instanceof Error ? err.message : err)
@@ -1020,7 +1021,7 @@ async function runTrader(): Promise<void> {
         console.error(`\x1b[33m  Aster ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
       }
       try {
-        await tradexyz.setLeverage(asset.tradexyz!, STRATEGY.leverage, false)
+        await tradexyz.setLeverage(asset.tradexyzCoin!, STRATEGY.leverage, false)
       } catch (err) {
         console.error(`\x1b[33m  Trade ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
       }

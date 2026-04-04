@@ -188,16 +188,34 @@ export class PositionManager {
   }
 
   activatePosition(positionId: string): void {
-    this.positions = this.positions.map(p =>
-      p.id === positionId ? { ...p, status: "active" as const } : p,
-    )
+    this.positions = this.positions.map(p => {
+      if (p.id !== positionId) return p
+      if (p.status !== "opening") {
+        console.warn(`[WARN] Cannot activate position ${positionId} in status ${p.status}`)
+        return p
+      }
+      return { ...p, status: "active" as const }
+    })
+    this.save()
+  }
+
+  revertToActive(positionId: string): void {
+    this.positions = this.positions.map(p => {
+      if (p.id !== positionId || p.status !== "closing") return p
+      return { ...p, status: "active" as const, exitTrigger: undefined }
+    })
     this.save()
   }
 
   markClosing(positionId: string, trigger: ExitTrigger): void {
-    this.positions = this.positions.map(p =>
-      p.id === positionId ? { ...p, status: "closing" as const, exitTrigger: trigger } : p,
-    )
+    this.positions = this.positions.map(p => {
+      if (p.id !== positionId) return p
+      if (p.status !== "active") {
+        console.warn(`[WARN] Cannot mark closing position ${positionId} in status ${p.status}`)
+        return p
+      }
+      return { ...p, status: "closing" as const, exitTrigger: trigger }
+    })
     this.save()
   }
 
@@ -205,6 +223,10 @@ export class PositionManager {
     const now = Date.now()
     this.positions = this.positions.map(p => {
       if (p.id !== positionId) return p
+      if (p.status !== "closing") {
+        console.warn(`[WARN] Cannot close position ${positionId} in status ${p.status}`)
+        return p
+      }
       return {
         ...p,
         status: "closed" as const,
@@ -219,6 +241,10 @@ export class PositionManager {
   markFailed(positionId: string, reason: string): void {
     this.positions = this.positions.map(p => {
       if (p.id !== positionId) return p
+      if (p.status === "closed" || p.status === "failed") {
+        console.warn(`[WARN] Cannot mark failed position ${positionId} in status ${p.status}`)
+        return p
+      }
       return {
         ...p,
         status: "failed" as const,
