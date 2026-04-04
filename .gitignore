@@ -14,12 +14,17 @@ coverage
 *.lcov
 
 # logs
-logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
+logs/
+*.log
 
-# position state files
+# SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# position state files (legacy JSON)
 positions*.json
+positions*.json.migrated
 
 # dotenv environment variable files
 .env

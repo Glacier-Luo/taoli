@@ -32,7 +32,7 @@ bun run lint       # 类型检查
 - `logger.ts` — 统一日志服务：同时输出终端（带颜色）和文件（纯文本，按日轮转到 `logs/`）
 - `taoli.db` / `taoli-dry.db` — SQLite 数据库（仓位、腿、FR 快照、监控事件、订单执行记录）
 - `data/` — Parquet 数据文件，按日期组织（`data/YYYY-MM-DD/*.parquet`）
-- `logs/` — 日志文件，按日期轮转（`logs/trader-YYYY-MM-DD.log`、`logs/recorder-YYYY-MM-DD.log`）
+- `logs/` — 日志文件，按日期+模式轮转（`logs/trader-dry-net_3d-YYYY-MM-DD.log`、`logs/recorder-YYYY-MM-DD.log`）
 
 ## 核心概念
 
@@ -65,11 +65,22 @@ ASTERDEX_SECRET_KEY=...
 TRADEXYZ_PRIVATE_KEY=0x...
 DRY_RUN=true          # true=模拟, false=实盘
 ENTRY_MODE=net_3d     # net_3d | spread_only
+DB_PATH=./taoli.db    # 可选，默认 dry=./taoli-dry.db, live=./taoli.db
 ```
 
 入场策略：
 - `net_3d`：net_3d_total = spread_income + daily_fr × 3 - fee ≥ $0.098（目标A）或 ≥ $1.098（目标B）
 - `spread_only`：exec_spread ≥ 0.20%
+
+### 多模式并行运行
+
+可同时启动 `net_3d` 和 `spread_only` 两个 DRY_RUN 进程，通过 `DB_PATH` 隔离数据库：
+```bash
+ENTRY_MODE=net_3d   DB_PATH=./taoli-dry-net3d.db   bun run trade > logs/console-net3d.log 2>&1 &
+ENTRY_MODE=spread_only DB_PATH=./taoli-dry-spread.db bun run trade > logs/console-spread.log 2>&1 &
+```
+- 日志文件自动按 entryMode 区分：`logs/trader-dry-net_3d-YYYY-MM-DD.log`
+- 终端输出重定向到 `logs/console-*.log`，用 `tail -f` 按需查看
 
 ## 依赖
 

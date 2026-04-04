@@ -51,6 +51,7 @@ export interface TradingConfig {
   readonly dryRun: boolean
   readonly entryMode: "net_3d" | "spread_only"
   readonly activeAssets: readonly string[]  // 允许交易的资产名，空数组=全部
+  readonly dbPath: string
 }
 
 // ============================================================
@@ -64,6 +65,8 @@ export function loadConfig(): TradingConfig {
   const activeAssets = Bun.env.ACTIVE_ASSETS
     ? Bun.env.ACTIVE_ASSETS.split(",").map(s => s.trim()).filter(Boolean)
     : ["CL"]
+  const dbPath = Bun.env.DB_PATH
+    ?? (dryRun ? "./taoli-dry.db" : "./taoli.db")
   // DRY_RUN 模式下不需要 API Key（交易客户端不会被创建）
   if (!dryRun) {
     if (!Bun.env.ASTERDEX_API_KEY) throw new Error("ASTERDEX_API_KEY not configured in .env")
@@ -83,5 +86,6 @@ export function loadConfig(): TradingConfig {
     dryRun,
     entryMode,
     activeAssets,
+    dbPath,
   }
 }

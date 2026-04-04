@@ -1069,7 +1069,7 @@ async function reconcilePositions(
 
 async function runTrader(): Promise<void> {
   const config = loadConfig()
-  log = createLogger(config.dryRun ? "trader-dry" : "trader-live")
+  log = createLogger(config.dryRun ? `trader-dry-${config.entryMode}` : `trader-live-${config.entryMode}`)
 
   // M3: 校验 ACTIVE_ASSETS 中的资产名是否都存在于 TRACKED_ASSETS
   const knownNames = new Set(TRACKED_ASSETS.map(a => a.name))
@@ -1081,7 +1081,7 @@ async function runTrader(): Promise<void> {
     )
   }
 
-  const positions = new PositionManager(config.dryRun ? "./taoli-dry.db" : "./taoli.db")
+  const positions = new PositionManager(config.dbPath)
 
   console.log("\x1b[36m")
   console.log("╔══════════════════════════════════════════════════════════════╗")
