@@ -129,6 +129,11 @@ function getAsterSizeDp(symbol: string): number {
 function getTradeSzDecimals(coin: string): number {
   return tradeSzDecimalsCache.get(coin) ?? 4
 }
+/** Hyperliquid 价格精度：5 位有效数字 */
+function toSigFigs(price: number, sigFigs: number = 5): string {
+  if (!price || !isFinite(price)) return "0"
+  return Number(price.toPrecision(sigFigs)).toString()
+}
 
 // ============================================================
 // 信号检测
@@ -463,11 +468,9 @@ async function executeEntry(
       coin: asset.tradexyz!,
       isBuy: tradeIsBuy,
       // IOC 加 3% 滑点缓冲，防止价格微动导致不成交
-      // Hyperliquid 价格精度为 5 位有效数字，toFixed(2) 对所有当前资产足够
-      price: (tradeIsBuy
+      price: toSigFigs(tradeIsBuy
         ? tradePrice * (1 + 0.03)
-        : tradePrice * (1 - 0.03)
-      ).toFixed(2),
+        : tradePrice * (1 - 0.03)),
       size: tradeQty,
       reduceOnly: false,
       orderType: "Ioc",
@@ -571,9 +574,9 @@ async function executeEntry(
       const parsedTradePrice = parseFloat(tradeResult.value.avgPrice ?? "")
       const actualTradePrice = Number.isFinite(parsedTradePrice) && parsedTradePrice > 0
         ? parsedTradePrice : tradePrice
-      const rollbackPrice = rollbackIsBuy
-        ? (actualTradePrice * (1 + 0.03)).toFixed(2)
-        : (actualTradePrice * (1 - 0.03)).toFixed(2)
+      const rollbackPrice = toSigFigs(rollbackIsBuy
+        ? actualTradePrice * (1 + 0.03)
+        : actualTradePrice * (1 - 0.03))
       const rollbackResult = await tradexyz!.placeOrder({
         coin: asset.tradexyz!,
         isBuy: rollbackIsBuy,
@@ -706,20 +709,39 @@ async function executeExit(
     const tradePos = tradePositions.find(p => p.coin === pos.legs.tradexyz.symbol)
     if (asterPos) {
       const actualSize = Math.abs(parseFloat(asterPos.positionAmt))
-      if (actualSize > 0 && actualSize < asterTotalSize) {
+      if (actualSize === 0) {
+        console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 持仓已被完全强平（size=0），跳过平仓\x1b[0m`)
+        asterTotalSize = 0
+      } else if (actualSize < asterTotalSize) {
         console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 实际持仓 ${actualSize} < 本地记录 ${asterTotalSize}，使用实际值\x1b[0m`)
         asterTotalSize = actualSize
       }
+    } else {
+      console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 查无持仓（可能已被完全强平），跳过平仓\x1b[0m`)
+      asterTotalSize = 0
     }
     if (tradePos) {
       const actualSize = Math.abs(parseFloat(tradePos.size))
-      if (actualSize > 0 && actualSize < tradeTotalSize) {
+      if (actualSize === 0) {
+        console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 持仓已被完全强平（size=0），跳过平仓\x1b[0m`)
+        tradeTotalSize = 0
+      } else if (actualSize < tradeTotalSize) {
         console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 实际持仓 ${actualSize} < 本地记录 ${tradeTotalSize}，使用实际值\x1b[0m`)
         tradeTotalSize = actualSize
       }
+    } else {
+      console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 查无持仓（可能已被完全强平），跳过平仓\x1b[0m`)
+      tradeTotalSize = 0
     }
   } catch (err) {
     console.warn(`\x1b[33m[WARN] ${pos.asset} 平仓前持仓查询失败，使用本地记录:\x1b[0m`, err instanceof Error ? err.message : err)
+  }
+
+  // 双腿都被强平：无需下单，标记为 failed（无法计算准确 PnL）
+  if (asterTotalSize === 0 && tradeTotalSize === 0) {
+    console.warn(`\x1b[33m[WARN] ${pos.asset} 双腿均已被强平，标记为 failed\x1b[0m`)
+    positions.markFailed(pos.id, "Both legs liquidated")
+    return
   }
 
   const asterCloseSide = pos.legs.asterdex.side === 1 ? "SELL" as const : "BUY" as const
@@ -729,8 +751,8 @@ async function executeExit(
   const closeSizeDpTrade = getTradeSzDecimals(pos.legs.tradexyz.symbol)
 
   const SLIPPAGE = 0.03
-  let asterClosed = false
-  let tradeClosed = false
+  let asterClosed = asterTotalSize === 0  // 单腿被强平：视为已平仓
+  let tradeClosed = tradeTotalSize === 0
   let asterRemainingSize = asterTotalSize
   let tradeRemainingSize = tradeTotalSize
   let asterCloseFillPrice: number | undefined
@@ -748,7 +770,7 @@ async function executeExit(
     if (attempt === 0 && snapshot) {
       // 首次用已有快照
       const tradeRef = tradeCloseIsBuy ? snapshot.tradeVwap.vwapAsk : snapshot.tradeVwap.vwapBid
-      tradeClosePrice = (tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE)).toFixed(2)
+      tradeClosePrice = toSigFigs(tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE))
       const asterRef = asterCloseSide === "BUY" ? snapshot.asterVwap.vwapAsk : snapshot.asterVwap.vwapBid
       asterClosePrice = (asterCloseSide === "BUY" ? asterRef * (1 + SLIPPAGE) : asterRef * (1 - SLIPPAGE)).toFixed(closePriceDp)
     } else {
@@ -770,10 +792,10 @@ async function executeExit(
       if (tradeBook && !tradeClosed) {
         const freshVwap = orderBookToVwapPriceData(tradeBook)
         const tradeRef = tradeCloseIsBuy ? freshVwap.vwapAsk : freshVwap.vwapBid
-        tradeClosePrice = (tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE)).toFixed(2)
+        tradeClosePrice = toSigFigs(tradeCloseIsBuy ? tradeRef * (1 + SLIPPAGE) : tradeRef * (1 - SLIPPAGE))
       } else {
         const fallback = pos.legs.tradexyz.fillPrice ?? 0
-        tradeClosePrice = (tradeCloseIsBuy ? fallback * (1 + SLIPPAGE) : fallback * (1 - SLIPPAGE)).toFixed(2)
+        tradeClosePrice = toSigFigs(tradeCloseIsBuy ? fallback * (1 + SLIPPAGE) : fallback * (1 - SLIPPAGE))
       }
     }
 

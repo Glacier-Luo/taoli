@@ -121,6 +121,13 @@ let _asterdexPrecisionCache: Map<string, AsterdexPrecision> | null = null
 let _asterdexPrecisionCacheTime = 0
 const PRECISION_CACHE_TTL_MS = 3_600_000 // 1 小时过期
 
+function decimalPlaces(x: number): number {
+  if (!x || !isFinite(x)) return 0
+  const s = x.toString()
+  const dot = s.indexOf(".")
+  return dot < 0 ? 0 : s.length - dot - 1
+}
+
 export async function fetchAsterdexPrecision(): Promise<Map<string, AsterdexPrecision>> {
   if (_asterdexPrecisionCache && _asterdexPrecisionCache.size > 0
     && Date.now() - _asterdexPrecisionCacheTime < PRECISION_CACHE_TTL_MS) {
@@ -145,8 +152,8 @@ export async function fetchAsterdexPrecision(): Promise<Map<string, AsterdexPrec
         cache.set(sym.symbol, {
           tickSize,
           stepSize,
-          priceDp: Math.max(0, -Math.floor(Math.log10(tickSize))),
-          sizeDp: Math.max(0, -Math.floor(Math.log10(stepSize))),
+          priceDp: decimalPlaces(tickSize),
+          sizeDp: decimalPlaces(stepSize),
         })
       }
     }
