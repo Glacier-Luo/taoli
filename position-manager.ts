@@ -253,6 +253,14 @@ export class PositionManager {
   addFrSnapshot(positionId: string, snapshot: FrSnapshot): void {
     this.positions = this.positions.map(p => {
       if (p.id !== positionId) return p
+      // H1: 每分钟最多保留 1 条，覆盖同分钟的旧条目（减少 92% 数据量）
+      const minuteKey = Math.floor(snapshot.timestamp / 60_000)
+      const lastSnap = p.frHistory[p.frHistory.length - 1]
+      if (lastSnap && Math.floor(lastSnap.timestamp / 60_000) === minuteKey) {
+        // 同一分钟内：覆盖最后一条
+        const trimmed = p.frHistory.slice(0, -1)
+        return { ...p, frHistory: [...trimmed, snapshot] }
+      }
       return { ...p, frHistory: [...p.frHistory, snapshot] }
     })
     // FR 快照不立即 save（高频调用），由外部 tick 结束后统一 save

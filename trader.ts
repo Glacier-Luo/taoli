@@ -45,8 +45,6 @@ interface ArbitrageSignal {
   readonly asset: AssetMapping
   readonly direction: TradeDirection
   readonly execSpreadPct: number          // 可执行价差（VWAP bid/ask）
-  readonly asterFrPer1h: number
-  readonly tradeFrPer1h: number
   readonly dailyFr: number               // 日 FR 收入 $
   readonly scenario: Scenario
   readonly net3dTotal: number             // 3 天估算净利 $
@@ -297,8 +295,6 @@ function detectSignals(
       asset: snap.asset,
       direction,
       execSpreadPct,
-      asterFrPer1h: asterFr,
-      tradeFrPer1h: tradeFr,
       dailyFr,
       scenario,
       net3dTotal,
@@ -490,6 +486,7 @@ async function executeEntry(
     const reason = tradeResult.status === "rejected"
       ? tradeResult.reason?.message ?? "rejected"
       : tradeResult.value.error ?? "not filled"
+    let rollbackStatus = "unknown"
     try {
       const rollbackSide = asterSide === "BUY" ? "SELL" as const : "BUY" as const
       // M4: 使用实际成交价计算回滚限价，无效时 fallback 到信号价格
@@ -500,7 +497,7 @@ async function executeEntry(
         ? actualAsterPrice * (1 - 0.03)
         : actualAsterPrice * (1 + 0.03)
       ).toFixed(2)
-      await asterdex.placeOrder({
+      const rollbackResult = await asterdex.placeOrder({
         symbol: asset.asterdex!,
         side: rollbackSide,
         type: "LIMIT",
@@ -509,16 +506,25 @@ async function executeEntry(
         timeInForce: "IOC",
         reduceOnly: true,
       })
+      const rollbackQty = parseFloat(rollbackResult.executedQty)
+      if (rollbackResult.status === "FILLED" && rollbackQty > 0) {
+        rollbackStatus = "ok"
+      } else {
+        rollbackStatus = `incomplete(status=${rollbackResult.status}, qty=${rollbackResult.executedQty})`
+        console.error(`\x1b[31m  ✗✗ Aster 回滚未完全成交！status=${rollbackResult.status} qty=${rollbackResult.executedQty} — 需手动处理\x1b[0m`)
+      }
     } catch (rollbackErr) {
+      rollbackStatus = `error(${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr})`
       console.error(`\x1b[31m  ✗✗ Aster 回滚也失败！需要手动处理\x1b[0m`, rollbackErr)
     }
-    positions.markFailed(pos.id, `Trade leg failed: ${reason}`)
+    positions.markFailed(pos.id, `Trade leg failed: ${reason} | Aster rollback: ${rollbackStatus}`)
   } else if (!asterOk && tradeOk) {
     // Trade 成功，Aster 失败 → 回滚 Trade
     console.error(`\x1b[31m  ✗ Aster 腿失败，回滚 Trade\x1b[0m`)
     const reason = asterResult.status === "rejected"
       ? asterResult.reason?.message ?? "rejected"
       : "not filled"
+    let rollbackStatus = "unknown"
     try {
       // M4: 使用实际成交价计算回滚限价，无效时 fallback 到信号价格
       const rollbackIsBuy = !tradeIsBuy
@@ -528,7 +534,7 @@ async function executeEntry(
       const rollbackPrice = rollbackIsBuy
         ? (actualTradePrice * (1 + 0.03)).toFixed(2)
         : (actualTradePrice * (1 - 0.03)).toFixed(2)
-      await tradexyz.placeOrder({
+      const rollbackResult = await tradexyz.placeOrder({
         coin: asset.tradexyz!,
         isBuy: rollbackIsBuy,
         price: rollbackPrice,
@@ -536,10 +542,17 @@ async function executeEntry(
         reduceOnly: true,
         orderType: "Ioc",
       })
+      if (rollbackResult.status === "filled") {
+        rollbackStatus = "ok"
+      } else {
+        rollbackStatus = `incomplete(status=${rollbackResult.status}, error=${rollbackResult.error})`
+        console.error(`\x1b[31m  ✗✗ Trade 回滚未完全成交！status=${rollbackResult.status} — 需手动处理\x1b[0m`)
+      }
     } catch (rollbackErr) {
+      rollbackStatus = `error(${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr})`
       console.error(`\x1b[31m  ✗✗ Trade 回滚也失败！需要手动处理\x1b[0m`, rollbackErr)
     }
-    positions.markFailed(pos.id, `Aster leg failed: ${reason}`)
+    positions.markFailed(pos.id, `Aster leg failed: ${reason} | Trade rollback: ${rollbackStatus}`)
   } else {
     // 双失败
     const asterReason = asterResult.status === "rejected" ? asterResult.reason?.message : "not filled"
@@ -810,63 +823,70 @@ async function monitorPositions(
   const snapshotMap = new Map(snapshots.map(s => [s.asset.name, s]))
 
   for (const pos of activePositions) {
-    const snap = snapshotMap.get(pos.asset)
-    if (!snap) continue
+    try {
+      const snap = snapshotMap.get(pos.asset)
+      if (!snap) {
+        console.warn(`\x1b[33m[WARN] ${pos.asset} 本轮无快照数据，跳过监控\x1b[0m`)
+        continue
+      }
 
-    // H1: 按仓位入场方向计算当前价差（不取 max，确保价差穿越零点时触发收敛退出）
-    // long_trade_short_aster 入场时 Aster 价高（asterHigh > 0），收敛时 asterHigh → 0 或变负
-    // long_aster_short_trade 入场时 Trade 价高（tradeHigh > 0），收敛时 tradeHigh → 0 或变负
-    let currentExecSpreadPct: number
-    if (pos.direction === "long_trade_short_aster") {
-      currentExecSpreadPct = snap.tradeVwap.vwapAsk > 0
-        ? (snap.asterVwap.vwapBid - snap.tradeVwap.vwapAsk) / snap.tradeVwap.vwapAsk * 100
-        : 0
-    } else {
-      currentExecSpreadPct = snap.asterVwap.vwapAsk > 0
-        ? (snap.tradeVwap.vwapBid - snap.asterVwap.vwapAsk) / snap.asterVwap.vwapAsk * 100
-        : 0
-    }
+      // H1: 按仓位入场方向计算当前价差（不取 max，确保价差穿越零点时触发收敛退出）
+      // long_trade_short_aster 入场时 Aster 价高（asterHigh > 0），收敛时 asterHigh → 0 或变负
+      // long_aster_short_trade 入场时 Trade 价高（tradeHigh > 0），收敛时 tradeHigh → 0 或变负
+      let currentExecSpreadPct: number
+      if (pos.direction === "long_trade_short_aster") {
+        currentExecSpreadPct = snap.tradeVwap.vwapAsk > 0
+          ? (snap.asterVwap.vwapBid - snap.tradeVwap.vwapAsk) / snap.tradeVwap.vwapAsk * 100
+          : 0
+      } else {
+        currentExecSpreadPct = snap.asterVwap.vwapAsk > 0
+          ? (snap.tradeVwap.vwapBid - snap.asterVwap.vwapAsk) / snap.asterVwap.vwapAsk * 100
+          : 0
+      }
 
-    // 当前 daily_fr（考虑各平台不同结算周期）
-    const asterSide = pos.legs.asterdex.side
-    const currentDailyFr = computeDailyFr(
-      snap.asterFunding.fundingRate,
-      snap.tradeFunding.fundingRate,
-      asterSide,
-      snap.asterFunding.fundingIntervalHours,
-      snap.tradeFunding.fundingIntervalHours,
-    )
+      // 当前 daily_fr（考虑各平台不同结算周期）
+      const asterSide = pos.legs.asterdex.side
+      const currentDailyFr = computeDailyFr(
+        snap.asterFunding.fundingRate,
+        snap.tradeFunding.fundingRate,
+        asterSide,
+        snap.asterFunding.fundingIntervalHours,
+        snap.tradeFunding.fundingIntervalHours,
+      )
 
-    // 记录 FR 快照
-    positions.addFrSnapshot(pos.id, { timestamp: Date.now(), dailyFr: currentDailyFr })
+      // 记录 FR 快照
+      positions.addFrSnapshot(pos.id, { timestamp: Date.now(), dailyFr: currentDailyFr })
 
-    // 更新单腿浮亏（用 VWAP 价格估算，模拟实际平仓价）
-    let asterPnl = 0
-    let tradePnl = 0
+      // 更新单腿浮亏（用 VWAP 价格估算，模拟实际平仓价）
+      let asterPnl = 0
+      let tradePnl = 0
 
-    if (pos.legs.asterdex.fillPrice && pos.legs.tradexyz.fillPrice) {
-      const asterEntry = pos.legs.asterdex.fillPrice
-      const tradeEntry = pos.legs.tradexyz.fillPrice
-      // 平仓时：多头用 vwapBid（卖出），空头用 vwapAsk（买回）
-      const asterExitPrice = pos.legs.asterdex.side === 1 ? snap.asterVwap.vwapBid : snap.asterVwap.vwapAsk
-      const tradeExitPrice = pos.legs.tradexyz.side === 1 ? snap.tradeVwap.vwapBid : snap.tradeVwap.vwapAsk
-      asterPnl = STRATEGY.notional * (asterExitPrice / asterEntry - 1) * pos.legs.asterdex.side
-      tradePnl = STRATEGY.notional * (tradeExitPrice / tradeEntry - 1) * pos.legs.tradexyz.side
-    }
+      if (pos.legs.asterdex.fillPrice && pos.legs.tradexyz.fillPrice) {
+        const asterEntry = pos.legs.asterdex.fillPrice
+        const tradeEntry = pos.legs.tradexyz.fillPrice
+        // 平仓时：多头用 vwapBid（卖出），空头用 vwapAsk（买回）
+        const asterExitPrice = pos.legs.asterdex.side === 1 ? snap.asterVwap.vwapBid : snap.asterVwap.vwapAsk
+        const tradeExitPrice = pos.legs.tradexyz.side === 1 ? snap.tradeVwap.vwapBid : snap.tradeVwap.vwapAsk
+        asterPnl = STRATEGY.notional * (asterExitPrice / asterEntry - 1) * pos.legs.asterdex.side
+        tradePnl = STRATEGY.notional * (tradeExitPrice / tradeEntry - 1) * pos.legs.tradexyz.side
+      }
 
-    positions.updateLegPnl(pos.id, "asterdex", asterPnl)
-    positions.updateLegPnl(pos.id, "tradexyz", tradePnl)
+      positions.updateLegPnl(pos.id, "asterdex", asterPnl)
+      positions.updateLegPnl(pos.id, "tradexyz", tradePnl)
 
-    // 检查出场条件
-    const exitTrigger = positions.checkExitConditions(
-      pos,
-      currentExecSpreadPct,
-      currentDailyFr,
-      { asterdex: asterPnl, tradexyz: tradePnl },
-    )
+      // 检查出场条件
+      const exitTrigger = positions.checkExitConditions(
+        pos,
+        currentExecSpreadPct,
+        currentDailyFr,
+        { asterdex: asterPnl, tradexyz: tradePnl },
+      )
 
-    if (exitTrigger) {
-      await executeExit(pos, exitTrigger, asterdex, tradexyz, positions, config, snap)
+      if (exitTrigger) {
+        await executeExit(pos, exitTrigger, asterdex, tradexyz, positions, config, snap)
+      }
+    } catch (err) {
+      console.error(`\x1b[31m[ERROR] ${pos.asset} 监控异常，跳过本轮:\x1b[0m`, err instanceof Error ? err.message : err)
     }
   }
 
@@ -1051,7 +1071,10 @@ async function runTrader(): Promise<void> {
       }
 
       // 检测新信号（有活跃仓位时仍检测，但同资产不重复开仓）
-      const activeAssets = new Set(positions.getActive().map(p => p.asset))
+      // C2: 包含 closing 仓位，防止平仓未完成时同资产被重复开仓
+      const activeAssets = new Set(
+        positions.getAll().filter(p => p.status === "active" || p.status === "closing").map(p => p.asset),
+      )
       const signals = detectSignals(snapshots, config, activeAssets)
 
       // 执行最优信号（每轮最多开 1 个新仓）
