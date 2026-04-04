@@ -751,6 +751,8 @@ async function executeExit(
   const closeSizeDpTrade = getTradeSzDecimals(pos.legs.tradexyz.symbol)
 
   const SLIPPAGE = 0.03
+  const asterCloseEpsilon = 10 ** (-closeSizeDpAster) * 2  // 2 个最小单位
+  const tradeCloseEpsilon = 10 ** (-closeSizeDpTrade) * 2
   let asterClosed = asterTotalSize === 0  // 单腿被强平：视为已平仓
   let tradeClosed = tradeTotalSize === 0
   let asterRemainingSize = asterTotalSize
@@ -841,11 +843,16 @@ async function executeExit(
           const val = result.value as { status: string; executedQty: string; avgPrice: string }
           const filled = parseFloat(val.executedQty)
           if ((val.status === "FILLED" || val.status === "PARTIALLY_FILLED") && filled > 0) {
-            asterFillNotional += filled * parseFloat(val.avgPrice)
+            const avgPrice = parseFloat(val.avgPrice)
+            if (Number.isFinite(avgPrice) && avgPrice > 0) {
+              asterFillNotional += filled * avgPrice
+            } else {
+              console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价\x1b[0m`)
+            }
             asterFillQty += filled
             asterRemainingSize = Math.max(0, asterRemainingSize - filled)
-            // C2: 只有全部平完才标记 closed（容忍 0.0001 精度误差）
-            if (asterRemainingSize < 0.0001) {
+            // C2: 只有全部平完才标记 closed（容忍精度误差）
+            if (asterRemainingSize < asterCloseEpsilon) {
               asterClosed = true
               asterCloseFillPrice = asterFillQty > 0 ? asterFillNotional / asterFillQty : undefined
             }
@@ -856,10 +863,15 @@ async function executeExit(
           const val = result.value as { filledSize?: string; avgPrice?: string }
           const filled = parseFloat(val.filledSize ?? "0")
           if (filled > 0) {
-            tradeFillNotional += filled * parseFloat(val.avgPrice ?? "0")
+            const avgPrice = parseFloat(val.avgPrice ?? "")
+            if (Number.isFinite(avgPrice) && avgPrice > 0) {
+              tradeFillNotional += filled * avgPrice
+            } else {
+              console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价\x1b[0m`)
+            }
             tradeFillQty += filled
             tradeRemainingSize = Math.max(0, tradeRemainingSize - filled)
-            if (tradeRemainingSize < 0.0001) {
+            if (tradeRemainingSize < tradeCloseEpsilon) {
               tradeClosed = true
               tradeCloseFillPrice = tradeFillQty > 0 ? tradeFillNotional / tradeFillQty : undefined
             }
