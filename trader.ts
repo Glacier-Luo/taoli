@@ -399,6 +399,10 @@ async function executeEntry(
   // 计算数量：$100 名义 / 当前价格（精度从平台 API 获取）
   const asterPrice = direction === "long_aster_short_trade" ? signal.asterBuyPrice : signal.asterSellPrice
   const tradePrice = direction === "long_aster_short_trade" ? signal.tradeSellPrice : signal.tradeBuyPrice
+  if (!Number.isFinite(asterPrice) || asterPrice <= 0 || !Number.isFinite(tradePrice) || tradePrice <= 0) {
+    console.error(`\x1b[31m[ERROR] ${asset.name} 执行价格无效: asterPrice=${asterPrice}, tradePrice=${tradePrice}，跳过开仓\x1b[0m`)
+    return
+  }
   const asterSizeDp = getAsterSizeDp(asset.asterdex!)
   const tradeSizeDp = getTradeSzDecimals(asset.tradexyz!)
   const asterQty = (STRATEGY.notional / asterPrice).toFixed(asterSizeDp)

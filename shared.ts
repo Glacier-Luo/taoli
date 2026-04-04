@@ -123,7 +123,10 @@ const PRECISION_CACHE_TTL_MS = 3_600_000 // 1 小时过期
 
 function decimalPlaces(x: number): number {
   if (!x || !isFinite(x)) return 0
-  const s = x.toFixed(20).replace(/0+$/, "")
+  const s = x.toString()
+  if (s.includes("e-")) {
+    return parseInt(s.split("e-")[1]!)
+  }
   const dot = s.indexOf(".")
   return dot < 0 ? 0 : s.length - dot - 1
 }
