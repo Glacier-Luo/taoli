@@ -4,6 +4,9 @@
 
 import { parquetWriteFile } from "hyparquet-writer"
 import { mkdirSync, existsSync } from "node:fs"
+import { createLogger } from "./logger"
+
+const log = createLogger("recorder")
 import {
   type AssetMapping,
   type VwapPriceData,
@@ -279,7 +282,7 @@ function flushToParquet() {
     })
   } catch (err) {
     // 写入失败，buffer 未清空，数据保留，下次 flush 重试
-    console.error(`\x1b[31m[FLUSH ERROR]\x1b[0m 写入 ${outputPath} 失败，${rowCount} 行保留在缓冲中:`, err)
+    log("ERROR", `写入 ${outputPath} 失败，${rowCount} 行保留在缓冲中: ${err instanceof Error ? err.message : err}`)
     return
   }
 
@@ -359,7 +362,7 @@ async function runRecorder() {
         ` | ${elapsed}ms`,
       )
     } catch (err) {
-      console.error(`\x1b[31m[#${round}] 采集失败:\x1b[0m`, err)
+      log("ERROR", `[#${round}] 采集失败: ${err instanceof Error ? err.message : err}`)
     }
 
     await Bun.sleep(POLL_INTERVAL_MS)

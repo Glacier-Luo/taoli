@@ -30,6 +30,9 @@ import {
   type TradeDirection,
   type Position,
 } from "./position-manager"
+import { createLogger, type Logger } from "./logger"
+
+let log: Logger = createLogger("trader") // 默认值，runTrader() 中根据 dryRun 重新初始化
 
 // ============================================================
 // 信号类型
@@ -163,7 +166,7 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
 
   // tradeMeta 失败则整轮跳过
   if (tradeMetaResult.status === "rejected") {
-    console.error(`\x1b[31m  Trade.xyz meta 获取失败\x1b[0m`, tradeMetaResult.reason)
+    log("ERROR", `Trade.xyz meta 获取失败: ${tradeMetaResult.reason instanceof Error ? tradeMetaResult.reason.message : tradeMetaResult.reason}`)
     return snapshots
   }
   const tradeMeta = tradeMetaResult.value
@@ -372,8 +375,8 @@ async function executeEntry(
       const requiredMargin = STRATEGY.margin
 
       if (!Number.isFinite(asterAvailable) || !Number.isFinite(tradeAvailable)) {
-        console.warn(
-          `\x1b[33m[WARN]\x1b[0m ${asset.name} 余额数据异常，跳过开仓` +
+        log("WARN",
+          `${asset.name} 余额数据异常，跳过开仓` +
           ` | Aster: ${asterAccount.availableBalance} | Trade: ${tradeAccount.withdrawable}`,
         )
         return
@@ -389,10 +392,7 @@ async function executeEntry(
         return
       }
     } catch (err) {
-      console.warn(
-        `\x1b[33m[WARN]\x1b[0m ${asset.name} 余额查询失败，继续下单:`,
-        err instanceof Error ? err.message : err,
-      )
+      log("WARN", `${asset.name} 余额查询失败，继续下单: ${err instanceof Error ? err.message : err}`)
     }
   }
 
@@ -400,7 +400,7 @@ async function executeEntry(
   const asterPrice = direction === "long_aster_short_trade" ? signal.asterBuyPrice : signal.asterSellPrice
   const tradePrice = direction === "long_aster_short_trade" ? signal.tradeSellPrice : signal.tradeBuyPrice
   if (!Number.isFinite(asterPrice) || asterPrice <= 0 || !Number.isFinite(tradePrice) || tradePrice <= 0) {
-    console.error(`\x1b[31m[ERROR] ${asset.name} 执行价格无效: asterPrice=${asterPrice}, tradePrice=${tradePrice}，跳过开仓\x1b[0m`)
+    log("ERROR", `${asset.name} 执行价格无效: asterPrice=${asterPrice}, tradePrice=${tradePrice}，跳过开仓`)
     return
   }
   const asterSizeDp = getAsterSizeDp(asset.asterdex!)
@@ -422,8 +422,8 @@ async function executeEntry(
     tradeSymbol: asset.tradexyz!,
   })
 
-  console.log(
-    `\x1b[36m[ENTRY]\x1b[0m ${config.dryRun ? "[DRY_RUN] " : ""}` +
+  log("ENTRY",
+    `${config.dryRun ? "[DRY_RUN] " : ""}` +
     `${asset.name} ${signal.scenario} ${signal.trigger}` +
     ` | exec_spread: ${signal.execSpreadPct.toFixed(4)}%` +
     ` | daily_fr: $${signal.dailyFr.toFixed(4)}` +
@@ -443,9 +443,9 @@ async function executeEntry(
       size: parseFloat(tradeQty),
     })
     positions.activatePosition(pos.id)
-    console.log(
-      `\x1b[90m  DRY_RUN: Aster ${direction === "long_aster_short_trade" ? "BUY" : "SELL"} ${asterQty} @ $${asterPrice.toFixed(2)}` +
-      ` | Trade ${direction === "long_aster_short_trade" ? "SELL" : "BUY"} ${tradeQty} @ $${tradePrice.toFixed(2)}\x1b[0m`,
+    log("ENTRY",
+      `DRY_RUN: Aster ${direction === "long_aster_short_trade" ? "BUY" : "SELL"} ${asterQty} @ $${asterPrice.toFixed(2)}` +
+      ` | Trade ${direction === "long_aster_short_trade" ? "SELL" : "BUY"} ${tradeQty} @ $${tradePrice.toFixed(2)}`,
     )
     return
   }
@@ -502,8 +502,8 @@ async function executeEntry(
       && Number.isFinite(tradeFillSize) && tradeFillSize > 0
 
     if (!asterDataOk || !tradeDataOk) {
-      console.error(
-        `\x1b[31m[CRITICAL] ${asset.name} 双腿已在交易所成交但数据解析异常，存在孤儿仓位需手动平仓！\x1b[0m` +
+      log("CRITICAL",
+        `${asset.name} 双腿已在交易所成交但数据解析异常，存在孤儿仓位需手动平仓！` +
         ` Aster(price=${asterFill.avgPrice}, qty=${asterFill.executedQty})` +
         ` Trade(oid=${tradeFill.oid}, price=${tradeFill.avgPrice}, size=${tradeFill.filledSize})`,
       )
@@ -522,10 +522,10 @@ async function executeEntry(
       size: tradeFillSize,
     })
     positions.activatePosition(pos.id)
-    console.log(`\x1b[32m  ✓ 双腿成交\x1b[0m Aster @ $${asterFill.avgPrice} | Trade @ $${tradeFill.avgPrice}`)
+    log("ENTRY", `✓ 双腿成交 Aster @ $${asterFill.avgPrice} | Trade @ $${tradeFill.avgPrice}`)
   } else if (asterOk && !tradeOk) {
     // Aster 成功，Trade 失败 → 回滚 Aster
-    console.error(`\x1b[31m  ✗ Trade 腿失败，回滚 Aster\x1b[0m`)
+    log("ERROR", `✗ Trade 腿失败，回滚 Aster`)
     const reason = tradeResult.status === "rejected"
       ? tradeResult.reason?.message ?? "rejected"
       : tradeResult.value.error ?? "not filled"
@@ -555,19 +555,19 @@ async function executeEntry(
         rollbackStatus = "ok"
       } else if (rollbackResult.status === "FILLED" && rollbackQty > 0) {
         rollbackStatus = `partial(rolled=${rollbackQty}, original=${originalQty})`
-        console.error(`\x1b[31m  ✗✗ Aster 回滚部分成交！rolled=${rollbackQty} vs original=${originalQty} — 需手动处理\x1b[0m`)
+        log("CRITICAL", `✗✗ Aster 回滚部分成交！rolled=${rollbackQty} vs original=${originalQty} — 需手动处理`)
       } else {
         rollbackStatus = `incomplete(status=${rollbackResult.status}, qty=${rollbackResult.executedQty})`
-        console.error(`\x1b[31m  ✗✗ Aster 回滚未完全成交！status=${rollbackResult.status} qty=${rollbackResult.executedQty} — 需手动处理\x1b[0m`)
+        log("CRITICAL", `✗✗ Aster 回滚未完全成交！status=${rollbackResult.status} qty=${rollbackResult.executedQty} — 需手动处理`)
       }
     } catch (rollbackErr) {
       rollbackStatus = `error(${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr})`
-      console.error(`\x1b[31m  ✗✗ Aster 回滚也失败！需要手动处理\x1b[0m`, rollbackErr)
+      log("CRITICAL", `✗✗ Aster 回滚也失败！需要手动处理 ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`)
     }
     positions.markFailed(pos.id, `Trade leg failed: ${reason} | Aster rollback: ${rollbackStatus}`)
   } else if (!asterOk && tradeOk) {
     // Trade 成功，Aster 失败 → 回滚 Trade
-    console.error(`\x1b[31m  ✗ Aster 腿失败，回滚 Trade\x1b[0m`)
+    log("ERROR", `✗ Aster 腿失败，回滚 Trade`)
     const reason = asterResult.status === "rejected"
       ? asterResult.reason?.message ?? "rejected"
       : "not filled"
@@ -595,14 +595,14 @@ async function executeEntry(
         rollbackStatus = "ok"
       } else if (rollbackResult.status === "filled" && rollbackQty > 0) {
         rollbackStatus = `partial(rolled=${rollbackQty}, original=${originalQty})`
-        console.error(`\x1b[31m  ✗✗ Trade 回滚部分成交！rolled=${rollbackQty} vs original=${originalQty} — 需手动处理\x1b[0m`)
+        log("CRITICAL", `✗✗ Trade 回滚部分成交！rolled=${rollbackQty} vs original=${originalQty} — 需手动处理`)
       } else {
         rollbackStatus = `incomplete(status=${rollbackResult.status}, error=${rollbackResult.error})`
-        console.error(`\x1b[31m  ✗✗ Trade 回滚未完全成交！status=${rollbackResult.status} — 需手动处理\x1b[0m`)
+        log("CRITICAL", `✗✗ Trade 回滚未完全成交！status=${rollbackResult.status} — 需手动处理`)
       }
     } catch (rollbackErr) {
       rollbackStatus = `error(${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr})`
-      console.error(`\x1b[31m  ✗✗ Trade 回滚也失败！需要手动处理\x1b[0m`, rollbackErr)
+      log("CRITICAL", `✗✗ Trade 回滚也失败！需要手动处理 ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`)
     }
     positions.markFailed(pos.id, `Aster leg failed: ${reason} | Trade rollback: ${rollbackStatus}`)
   } else {
@@ -610,7 +610,7 @@ async function executeEntry(
     const asterReason = asterResult.status === "rejected" ? asterResult.reason?.message : "not filled"
     const tradeReason = tradeResult.status === "rejected" ? tradeResult.reason?.message : "not filled"
     positions.markFailed(pos.id, `Both legs failed: Aster=${asterReason}, Trade=${tradeReason}`)
-    console.error(`\x1b[31m  ✗ 双腿均失败\x1b[0m`)
+    log("ERROR", `✗ 双腿均失败`)
   }
 }
 
@@ -673,8 +673,8 @@ async function executeExit(
 ): Promise<void> {
   positions.markClosing(pos.id, trigger)
 
-  console.log(
-    `\x1b[33m[EXIT]\x1b[0m ${config.dryRun ? "[DRY_RUN] " : ""}` +
+  log("EXIT",
+    `${config.dryRun ? "[DRY_RUN] " : ""}` +
     `${pos.asset} | trigger: ${trigger}` +
     ` | held: ${((Date.now() - pos.openStartTimestamp) / 3_600_000).toFixed(1)}h`,
   )
@@ -689,7 +689,7 @@ async function executeExit(
       : undefined
     const pnl = computeClosePnl(pos, asterExitPrice, tradeExitPrice)
     positions.closePosition(pos.id, pnl)
-    console.log(`\x1b[90m  DRY_RUN: 模拟平仓完成 | net: $${pnl.netActual.toFixed(4)}\x1b[0m`)
+    log("EXIT", `DRY_RUN: 模拟平仓完成 | net: $${pnl.netActual.toFixed(4)}`)
     return
   }
 
@@ -714,36 +714,36 @@ async function executeExit(
     if (asterPos) {
       const actualSize = Math.abs(parseFloat(asterPos.positionAmt))
       if (actualSize === 0) {
-        console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 持仓已被完全强平（size=0），跳过平仓\x1b[0m`)
+        log("WARN", `${pos.asset} Aster 持仓已被完全强平（size=0），跳过平仓`)
         asterTotalSize = 0
       } else if (actualSize < asterTotalSize) {
-        console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 实际持仓 ${actualSize} < 本地记录 ${asterTotalSize}，使用实际值\x1b[0m`)
+        log("WARN", `${pos.asset} Aster 实际持仓 ${actualSize} < 本地记录 ${asterTotalSize}，使用实际值`)
         asterTotalSize = actualSize
       }
     } else {
-      console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 查无持仓（可能已被完全强平），跳过平仓\x1b[0m`)
+      log("WARN", `${pos.asset} Aster 查无持仓（可能已被完全强平），跳过平仓`)
       asterTotalSize = 0
     }
     if (tradePos) {
       const actualSize = Math.abs(parseFloat(tradePos.size))
       if (actualSize === 0) {
-        console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 持仓已被完全强平（size=0），跳过平仓\x1b[0m`)
+        log("WARN", `${pos.asset} Trade 持仓已被完全强平（size=0），跳过平仓`)
         tradeTotalSize = 0
       } else if (actualSize < tradeTotalSize) {
-        console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 实际持仓 ${actualSize} < 本地记录 ${tradeTotalSize}，使用实际值\x1b[0m`)
+        log("WARN", `${pos.asset} Trade 实际持仓 ${actualSize} < 本地记录 ${tradeTotalSize}，使用实际值`)
         tradeTotalSize = actualSize
       }
     } else {
-      console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 查无持仓（可能已被完全强平），跳过平仓\x1b[0m`)
+      log("WARN", `${pos.asset} Trade 查无持仓（可能已被完全强平），跳过平仓`)
       tradeTotalSize = 0
     }
   } catch (err) {
-    console.warn(`\x1b[33m[WARN] ${pos.asset} 平仓前持仓查询失败，使用本地记录:\x1b[0m`, err instanceof Error ? err.message : err)
+    log("WARN", `${pos.asset} 平仓前持仓查询失败，使用本地记录: ${err instanceof Error ? err.message : err}`)
   }
 
   // 双腿都被强平：无需下单，标记为 failed（无法计算准确 PnL）
   if (asterTotalSize === 0 && tradeTotalSize === 0) {
-    console.warn(`\x1b[33m[WARN] ${pos.asset} 双腿均已被强平，标记为 failed\x1b[0m`)
+    log("WARN", `${pos.asset} 双腿均已被强平，标记为 failed`)
     positions.markFailed(pos.id, "Both legs liquidated")
     return
   }
@@ -852,7 +852,7 @@ async function executeExit(
               asterFillNotional += filled * avgPrice
               asterFillQty += filled
             } else {
-              console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价\x1b[0m`)
+              log("WARN", `${pos.asset} Aster 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价`)
             }
             asterRemainingSize = Math.max(0, asterRemainingSize - filled)
             // C2: 只有全部平完才标记 closed（容忍精度误差）
@@ -872,7 +872,7 @@ async function executeExit(
               tradeFillNotional += filled * avgPrice
               tradeFillQty += filled
             } else {
-              console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价\x1b[0m`)
+              log("WARN", `${pos.asset} Trade 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价`)
             }
             tradeRemainingSize = Math.max(0, tradeRemainingSize - filled)
             if (tradeRemainingSize < tradeCloseEpsilon) {
@@ -887,12 +887,12 @@ async function executeExit(
     if (asterClosed && tradeClosed) {
       const pnl = computeClosePnl(pos, asterCloseFillPrice, tradeCloseFillPrice)
       positions.closePosition(pos.id, pnl)
-      console.log(`\x1b[32m  ✓ 双腿平仓完成\x1b[0m`)
+      log("EXIT", `✓ ${pos.asset} 双腿平仓完成`)
       return
     }
 
-    console.error(
-      `\x1b[31m  ✗ 平仓尝试 ${attempt + 1}/${STRATEGY.maxRetries}\x1b[0m` +
+    log("ERROR",
+      `✗ 平仓尝试 ${attempt + 1}/${STRATEGY.maxRetries}` +
       ` Aster: ${asterClosed ? "ok" : `remaining ${asterRemainingSize.toFixed(4)}`}` +
       ` | Trade: ${tradeClosed ? "ok" : `remaining ${tradeRemainingSize.toFixed(4)}`}`,
     )
@@ -904,10 +904,10 @@ async function executeExit(
 
   // 平仓不完整：回退为 active 状态，下一轮自动重试
   positions.revertToActive(pos.id)
-  console.error(
-    `\x1b[31m[CRITICAL] ${pos.asset} 平仓 ${STRATEGY.maxRetries} 次重试后仍不完整，回退 active 下轮重试。` +
+  log("CRITICAL",
+    `${pos.asset} 平仓 ${STRATEGY.maxRetries} 次重试后仍不完整，回退 active 下轮重试。` +
     `Aster: ${asterClosed ? "ok" : `剩余 ${asterRemainingSize.toFixed(4)}`} | ` +
-    `Trade: ${tradeClosed ? "ok" : `剩余 ${tradeRemainingSize.toFixed(4)}`}\x1b[0m`,
+    `Trade: ${tradeClosed ? "ok" : `剩余 ${tradeRemainingSize.toFixed(4)}`}`,
   )
 }
 
@@ -992,7 +992,7 @@ async function monitorPositions(
         await executeExit(freshPos, exitTrigger, asterdex, tradexyz, positions, config, snap)
       }
     } catch (err) {
-      console.error(`\x1b[31m[ERROR] ${pos.asset} 监控异常，跳过本轮:\x1b[0m`, err instanceof Error ? err.message : err)
+      log("ERROR", `${pos.asset} 监控异常，跳过本轮: ${err instanceof Error ? err.message : err}`)
     }
   }
 
@@ -1029,8 +1029,8 @@ async function reconcilePositions(
       const asterMissing = !asterSymbols.has(pos.legs.asterdex.symbol)
       const tradeMissing = !tradeCoins.has(pos.legs.tradexyz.symbol)
       if (asterMissing || tradeMissing) {
-        console.error(
-          `\x1b[31m[CRITICAL] 持仓不一致: ${pos.asset}\x1b[0m` +
+        log("CRITICAL",
+          `持仓不一致: ${pos.asset}` +
           ` | Aster ${pos.legs.asterdex.symbol}: ${asterMissing ? "平台无仓位" : "OK"}` +
           ` | Trade ${pos.legs.tradexyz.symbol}: ${tradeMissing ? "平台无仓位" : "OK"}` +
           ` | 可能被强平，需手动检查`,
@@ -1044,25 +1044,22 @@ async function reconcilePositions(
 
     for (const p of asterPositions) {
       if (!localAsterSymbols.has(p.symbol)) {
-        console.error(
-          `\x1b[31m[CRITICAL] 孤儿仓位: Aster ${p.symbol}\x1b[0m` +
+        log("CRITICAL",
+          `孤儿仓位: Aster ${p.symbol}` +
           ` | 数量: ${p.positionAmt} | 本地无记录，需手动处理`,
         )
       }
     }
     for (const p of tradePositions) {
       if (!localTradeCoins.has(p.coin)) {
-        console.error(
-          `\x1b[31m[CRITICAL] 孤儿仓位: Trade ${p.coin}\x1b[0m` +
+        log("CRITICAL",
+          `孤儿仓位: Trade ${p.coin}` +
           ` | 数量: ${p.size} | 本地无记录，需手动处理`,
         )
       }
     }
   } catch (err) {
-    console.warn(
-      `\x1b[33m[WARN] 持仓校验失败:\x1b[0m`,
-      err instanceof Error ? err.message : err,
-    )
+    log("WARN", `持仓校验失败: ${err instanceof Error ? err.message : err}`)
   }
 }
 
@@ -1072,6 +1069,7 @@ async function reconcilePositions(
 
 async function runTrader(): Promise<void> {
   const config = loadConfig()
+  log = createLogger(config.dryRun ? "trader-dry" : "trader-live")
 
   // M3: 校验 ACTIVE_ASSETS 中的资产名是否都存在于 TRACKED_ASSETS
   const knownNames = new Set(TRACKED_ASSETS.map(a => a.name))
@@ -1121,12 +1119,12 @@ async function runTrader(): Promise<void> {
         await asterdex!.setLeverage(asset.asterdex!, STRATEGY.leverage)
         await asterdex!.setMarginType(asset.asterdex!, "ISOLATED")
       } catch (err) {
-        console.error(`\x1b[33m  Aster ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
+        log("ERROR", `Aster ${asset.name} 杠杆设置失败: ${err instanceof Error ? err.message : err}`)
       }
       try {
         await tradexyz!.setLeverage(asset.tradexyz!, STRATEGY.leverage, false)
       } catch (err) {
-        console.error(`\x1b[33m  Trade ${asset.name}: ${err instanceof Error ? err.message : err}\x1b[0m`)
+        log("ERROR", `Trade ${asset.name} 杠杆设置失败: ${err instanceof Error ? err.message : err}`)
       }
     }
     console.log(`\x1b[90m杠杆设置完成\x1b[0m`)
@@ -1135,18 +1133,18 @@ async function runTrader(): Promise<void> {
   // 检查孤儿仓位（崩溃恢复）
   const orphanOpening = positions.getOpening()
   if (orphanOpening.length > 0) {
-    console.log(`\x1b[33m⚠️  发现 ${orphanOpening.length} 个 "opening" 状态的孤儿仓位（可能是上次崩溃遗留）:\x1b[0m`)
+    log("WARN", `发现 ${orphanOpening.length} 个 "opening" 状态的孤儿仓位（可能是上次崩溃遗留）:`)
     for (const p of orphanOpening) {
-      console.log(`  ${p.asset} ${p.scenario} — 标记为 failed`)
+      log("WARN", `  ${p.asset} ${p.scenario} — 标记为 failed`)
       positions.markFailed(p.id, "Orphan position from previous crash — marked failed on restart")
     }
   }
   const orphanClosing = positions.getAll().filter(p => p.status === "closing")
   if (orphanClosing.length > 0) {
-    console.log(`\x1b[33m⚠️  发现 ${orphanClosing.length} 个 "closing" 状态的仓位，自动回退为 active 重试平仓:\x1b[0m`)
+    log("WARN", `发现 ${orphanClosing.length} 个 "closing" 状态的仓位，自动回退为 active 重试平仓:`)
     for (const p of orphanClosing) {
       positions.revertToActive(p.id)
-      console.log(`  \x1b[33m${p.asset} → active（需检查平台实际持仓）\x1b[0m`)
+      log("WARN", `${p.asset} → active（需检查平台实际持仓）`)
     }
   }
 
@@ -1219,7 +1217,7 @@ async function runTrader(): Promise<void> {
         )
       }
     } catch (err) {
-      console.error(`\x1b[31m[#${round}] 错误:\x1b[0m`, err)
+      log("ERROR", `[#${round}] 主循环错误: ${err instanceof Error ? err.message : err}`)
     }
 
     if (!shuttingDown) {
