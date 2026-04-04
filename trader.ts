@@ -850,10 +850,10 @@ async function executeExit(
             const avgPrice = parseFloat(val.avgPrice)
             if (Number.isFinite(avgPrice) && avgPrice > 0) {
               asterFillNotional += filled * avgPrice
+              asterFillQty += filled
             } else {
               console.warn(`\x1b[33m[WARN] ${pos.asset} Aster 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价\x1b[0m`)
             }
-            asterFillQty += filled
             asterRemainingSize = Math.max(0, asterRemainingSize - filled)
             // C2: 只有全部平完才标记 closed（容忍精度误差）
             if (asterRemainingSize < asterCloseEpsilon) {
@@ -870,10 +870,10 @@ async function executeExit(
             const avgPrice = parseFloat(val.avgPrice ?? "")
             if (Number.isFinite(avgPrice) && avgPrice > 0) {
               tradeFillNotional += filled * avgPrice
+              tradeFillQty += filled
             } else {
               console.warn(`\x1b[33m[WARN] ${pos.asset} Trade 平仓成交缺失有效均价 (avgPrice=${val.avgPrice})，不计入均价\x1b[0m`)
             }
-            tradeFillQty += filled
             tradeRemainingSize = Math.max(0, tradeRemainingSize - filled)
             if (tradeRemainingSize < tradeCloseEpsilon) {
               tradeClosed = true
