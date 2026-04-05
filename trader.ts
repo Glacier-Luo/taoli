@@ -183,10 +183,17 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
     : new Map<string, import("./shared").OstiumPriceEntry>()
 
   const asterResults: { asset: AssetMapping; book: OrderBookData | null; funding: FundingData | null; oi: number }[] = []
-  for (const r of asterSettled) {
+  let asterFailCount = 0
+  for (let i = 0; i < asterSettled.length; i++) {
+    const r = asterSettled[i]!
     if (r.status === "fulfilled") {
       asterResults.push(r.value)
+    } else {
+      asterFailCount++
     }
+  }
+  if (asterFailCount > 0) {
+    log("WARN", `AsterDEX ${asterFailCount}/${asterSettled.length} 资产数据获取失败`)
   }
 
   // 并行获取 Trade.xyz L2Book
@@ -198,19 +205,27 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
   )
 
   const tradeBookMap = new Map<string, VwapPriceData>()
+  let tradeBookFailCount = 0
   for (const result of tradeBooks) {
     if (result.status === "fulfilled" && result.value.book) {
       tradeBookMap.set(result.value.asset.name, orderBookToVwapPriceData(result.value.book))
+    } else if (result.status === "rejected") {
+      tradeBookFailCount++
     }
   }
+  if (tradeBookFailCount > 0) {
+    log("WARN", `Trade.xyz ${tradeBookFailCount}/${tradeBooks.length} 资产 L2Book 获取失败`)
+  }
 
+  const asterNoBookAssets: string[] = []
+  const tradeNoBookAssets: string[] = []
   for (const asterResult of asterResults) {
     const { asset, book, funding, oi } = asterResult
-    if (!book) continue
+    if (!book) { asterNoBookAssets.push(asset.name); continue }
 
     const asterVwap = orderBookToVwapPriceData(book)
     const tradeVwap = tradeBookMap.get(asset.name)
-    if (!tradeVwap) continue
+    if (!tradeVwap) { tradeNoBookAssets.push(asset.name); continue }
 
     const tradeFundingData = tradeMeta.get(asset.tradexyz!)
     const asterFunding: FundingData = {
@@ -239,6 +254,16 @@ async function fetchMarketSnapshots(config: TradingConfig): Promise<MarketSnapsh
     }
 
     snapshots.push({ asset, asterVwap, asterFunding, tradeVwap, tradeFunding, isMarketOpen })
+  }
+
+  if (asterNoBookAssets.length > 0) {
+    log("WARN", `AsterDEX orderbook 为空: [${asterNoBookAssets.join(", ")}]`)
+  }
+  if (tradeNoBookAssets.length > 0) {
+    log("WARN", `Trade.xyz orderbook 为空: [${tradeNoBookAssets.join(", ")}]`)
+  }
+  if (snapshots.length === 0 && eligible.length > 0) {
+    log("WARN", `无有效 snapshot | eligible=${eligible.length} asterOK=${asterResults.length} asterFail=${asterFailCount} asterNoBook=[${asterNoBookAssets}] tradeNoBook=[${tradeNoBookAssets}]`)
   }
 
   return snapshots
