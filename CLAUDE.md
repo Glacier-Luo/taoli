@@ -82,6 +82,31 @@ ENTRY_MODE=spread_only DB_PATH=./taoli-dry-spread.db bun run trade > logs/consol
 - 日志文件自动按 entryMode 区分：`logs/trader-dry-net_3d-YYYY-MM-DD.log`
 - 终端输出重定向到 `logs/console-*.log`，用 `tail -f` 按需查看
 
+### 完整测试环境（三进程）
+
+同时启动两个交易模式 + recorder 录制订单簿数据用于回测验证：
+```bash
+mkdir -p logs
+ENTRY_MODE=net_3d   DB_PATH=./taoli-dry-net3d.db   bun run trade > logs/console-net3d.log 2>&1 &
+ENTRY_MODE=spread_only DB_PATH=./taoli-dry-spread.db bun run trade > logs/console-spread.log 2>&1 &
+bun run record > logs/console-recorder.log 2>&1 &
+```
+
+产出文件：
+- `taoli-dry-net3d.db` / `taoli-dry-spread.db` — 各模式的仓位数据库
+- `logs/trader-dry-net_3d-YYYY-MM-DD.log` — net_3d 交易日志
+- `logs/trader-dry-spread_only-YYYY-MM-DD.log` — spread_only 交易日志
+- `logs/console-*.log` — 各进程终端输出
+- `data/YYYY-MM-DD/*.parquet` — recorder 录制的行情数据
+
+常用查看命令：
+```bash
+tail -f logs/console-net3d.log      # 实时查看 net_3d 输出
+tail -f logs/console-spread.log     # 实时查看 spread_only 输出
+tail -f logs/console-recorder.log   # 实时查看 recorder 输出
+ps aux | grep "bun run trader"      # 查看交易进程状态
+```
+
 ## 依赖
 
 - `hyparquet` / `hyparquet-writer` — Parquet 读写
